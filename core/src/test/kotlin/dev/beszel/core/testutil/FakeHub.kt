@@ -27,6 +27,8 @@ open class HubScript {
     /** Reply to the upgrade request with this HTTP status instead of upgrading (e.g. 401). */
     open var rejectWithStatus: Int? = null
     open var sendChallenge = true
+    /** Send a binary message of this many bytes before anything else (hostile hub). */
+    open var oversizedFirstMessageBytes = 0
     /** The hub sets NeedSysInfo for universal-token registrations. */
     open var needSysInfo = false
     /** Sign the challenge with a different key (impersonating hub). */
@@ -117,6 +119,7 @@ class HubSide(private val hub: FakeHub, private val s: HubScript) : WebSocketLis
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
         ws = webSocket
+        if (s.oversizedFirstMessageBytes > 0) webSocket.send(ByteArray(s.oversizedFirstMessageBytes).toByteString())
         if (s.requestDataBeforeVerification) {
             webSocket.send(FakeHub.hubRequest(Action.GET_DATA, nextId++, { mapHeader(2).uint(0).uint(60000).uint(1).bool(true) }).toByteString())
         }

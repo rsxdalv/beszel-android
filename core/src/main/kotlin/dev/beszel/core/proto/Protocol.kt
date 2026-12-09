@@ -27,7 +27,7 @@ object Action {
 /** `HubRequest[cbor.RawMessage]`: {0: action, 1: data (any CBOR item), 2: id}. */
 class HubRequest(val action: Int, val data: Any?, val id: Long?) {
     companion object {
-        fun parse(bytes: ByteArray): HubRequest = fromTree(CborReader.decode(bytes))
+        fun parse(bytes: ByteArray, maxItems: Int = CborReader.DEFAULT_MAX_ITEMS): HubRequest = fromTree(CborReader.decode(bytes, maxItems))
 
         fun fromTree(tree: Any?): HubRequest {
             val m = tree.asMap() ?: throw CborException("request is not a map")

@@ -8,6 +8,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CborTest {
+    /** Regression: a tiny frame can describe an enormous tree (every 0xf6 is one boxed null in a list). */
+    @Test fun decoderBoundsTheNumberOfItems() {
+        val big = byteArrayOf(0x9a.toByte(), 0x00, 0x10, 0x00, 0x00) + ByteArray(0x100000) { 0xf6.toByte() } // array of 1 Mi nulls
+        assertFailsWith<CborException> { CborReader.decode(big) }
+        assertFailsWith<CborException> { CborReader.decode(byteArrayOf(0x83.toByte(), 1, 2, 3), maxItems = 3) }
+        assertEquals(listOf(1L, 2L, 3L), CborReader.decode(byteArrayOf(0x83.toByte(), 1, 2, 3), maxItems = 4))
+    }
+
     private fun hex(s: String) = s.replace(" ", "").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 

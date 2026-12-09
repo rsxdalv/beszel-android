@@ -220,6 +220,7 @@ class FakeHubAgentTest {
             agent.start()
             try {
                 await(what = "CONNECTED") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+                await(what = "first data request answered") { if (agent.status.dataRequestsServed >= 1) true else null } // else freezing could swallow it
                 proxy.frozen = true // wifi disappears: sockets stay open, nothing flows
                 await(timeoutMs = 5_000, what = "agent notices dead link") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
                 await(what = "error recorded") { agent.status.lastError }
@@ -227,7 +228,7 @@ class FakeHubAgentTest {
                 assertTrue(agent.status.connectAttempts >= 2)
                 proxy.dropAll(); proxy.frozen = false // network back
                 await(timeoutMs = 8_000, what = "reconnected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED && it.verifiedConnections >= 2 } }
-                await(what = "data served on the new connection") { if (agent.status.dataRequestsServed >= 2) true else null }
+                try { await(what = "data served on the new connection") { if (agent.status.dataRequestsServed >= 2) true else null } } catch (e: AssertionError) { throw AssertionError("${e.message}: ${agent.status}; connections=${hub.connectionCount}", e) }
             } finally { agent.stop() }
         }
     }
@@ -377,6 +378,30 @@ class FakeHubAgentTest {
         assertEquals(emptyList<String>(), nonDaemonOurs(), "agent and OkHttp threads must never keep a JVM alive")
         // OkHttp's own shared TaskRunner threads are daemon and expire by themselves; report for the record
         println("remaining OkHttp threads: " + Thread.getAllStackTraces().keys.filter { it.name.startsWith("OkHttp") }.map { "${it.name} daemon=${it.isDaemon}" })
+    }
+
+    /** Regression: nothing limited the size of what an unverified peer could make the agent decode. */
+    @Test fun oversizedMessageBeforeVerificationIsRejectedAtOnce() {
+        hub.script = { HubScript().apply { oversizedFirstMessageBytes = 2 * 1024 * 1024 } }
+        val t0 = System.nanoTime()
+        val r = BeszelAgent(cfg(verifyTimeout = 20_000), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+        assertTrue(r.error!!.contains("limit"), r.error)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 5_000, "must not wait for the 20 s verification timeout")
+        assertEquals(0, r.requestsServed)
+    }
+
+    /** Regression: nothing limited the size of what an unverified peer could make the agent decode. */
+    @Test fun oversizedMessageAfterVerificationIsAlsoRefused() {
+        hub.script = { HubScript().apply { dataRequests = 0; sendSideRequests = false } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(60_000, 60_000, 1.0, 0.0, 60_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+            hub.connections.first().sendRaw(ByteArray(5 * 1024 * 1024))
+            await(what = "dropped") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
+            assertTrue(agent.status.lastError!!.contains("limit"), agent.status.lastError)
+        } finally { agent.stop() }
     }
 
     /** Regression: OkHttp followed redirects and resent X-Token to the redirect target. */

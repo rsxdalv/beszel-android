@@ -155,7 +155,7 @@ internal class WsSession(
     @Volatile private var servedData = false
 
     private fun handleRequest(bytes: ByteArray) {
-        val req = try { HubRequest.parse(bytes) } catch (e: Exception) {
+        val req = try { HubRequest.parse(bytes, if (verified) CborReader.DEFAULT_MAX_ITEMS else MAX_ITEMS_BEFORE_VERIFICATION) } catch (e: Exception) {
             log.log(AgentLogger.Level.WARN, "unparseable hub request ignored: ${e.message}", null); return
         }
         if (req.action == Action.CHECK_FINGERPRINT) { handleChallenge(req); return }
@@ -203,6 +203,7 @@ internal class WsSession(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (tooLarge(bytes.size)) return
             val data = bytes.toByteArray()
             try {
                 workers.execute {
@@ -213,7 +214,19 @@ internal class WsSession(
             } catch (e: java.util.concurrent.RejectedExecutionException) { /* shutting down */ }
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) { /* the hub speaks binary CBOR only */ }
+        override fun onMessage(webSocket: WebSocket, text: String) { tooLarge(text.length) /* the hub speaks binary CBOR only */ }
+
+        /**
+         * A message is limited before anything decodes it. Note OkHttp 4 has no frame limit of its own and buffers a
+         * message before calling us, so this bounds what the agent does with it, not what a hostile peer can make
+         * OkHttp buffer (see docs/CORE_API.md).
+         */
+        private fun tooLarge(size: Int): Boolean {
+            val limit = if (verified) MAX_MESSAGE_BYTES else MAX_MESSAGE_BYTES_BEFORE_VERIFICATION
+            if (size <= limit) return false
+            fail(if (verified) SessionOutcome.Kind.LOST else SessionOutcome.Kind.CONNECT_FAILED, "hub sent a message of $size bytes (limit $limit)", 1009)
+            return true
+        }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
@@ -251,5 +264,11 @@ internal class WsSession(
         }
     }
 
-    private companion object { val COUNTER = AtomicInteger() }
+    private companion object {
+        val COUNTER = AtomicInteger()
+        /** The challenge is ~100 bytes; nothing legitimate before verification comes close to this. */
+        const val MAX_MESSAGE_BYTES_BEFORE_VERIFICATION = 256 * 1024
+        const val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+        const val MAX_ITEMS_BEFORE_VERIFICATION = 1_000
+    }
 }
