@@ -42,7 +42,7 @@ agent.stop()                  // idempotent, any thread (also from the listener)
 ```kotlin
 val r: WindowResult = agent.runWindow(WindowOptions(maxDurationMs = 90_000, lingerAfterLastRequestMs = 3_000, minDataRequests = 1))
 // r.end: SERVED | TIMEOUT | CONNECT_FAILED | AUTH_FAILED | CONNECTION_LOST | CANCELLED
-// r.dataRequestsServed, r.requestsServed, r.durationMs, r.error (never contains the token), r.ok
+// r.dataRequestsServed, r.requestsServed, r.durationMs, r.error (token and header values are scrubbed to `***` by `AgentConfig.scrub`, see Secrets), r.ok
 ```
 Blocks the calling thread (never the main thread), creates and releases its own HTTP stack, leaves no threads. Cannot run while
 `start()` is active. `stop()` from another thread aborts it (`CANCELLED`).
@@ -84,7 +84,24 @@ Blocks the calling thread (never the main thread), creates and releases its own 
   `hex(sha256(seed)[:24])` persisted in `dataDir/fingerprint`. Pass a stable `fingerprintSeed` (e.g. derived from ANDROID_ID) and a
   `dataDir` that survives app updates; default seed = hostname + cpu model + device model.
 * **agentVersion** must be semver >= 0.13.0 (default `0.21.2`); the hub gates formats on it (ZFS >= 0.18.9, monitors >= 0.20.0).
-* Private-CA https hubs: `caCertificatesPem` adds trusted roots (path **not covered by a test**, see open issues).
+* Private-CA https hubs: `caCertificatesPem` adds trusted roots; validated when the config is built (a bad PEM throws
+  `IllegalArgumentException` at construction, not later inside `runWindow`). Covered by a wss test with a self-signed hub.
+* **Secrets**: `token` is trimmed (`config.authToken` is what is sent) and must be printable ASCII without spaces; `hubHeaders`
+  names/values are validated like OkHttp does. Error messages never echo the token or a header value. `AgentConfig.toString()`
+  prints `token=<redacted>` and header names only. Everything that reaches `status.lastError`, `WindowResult.error`, the Reply.Error
+  sent to the hub and the logger (message and exception messages) goes through `AgentConfig.scrub`, which replaces the token and
+  every header value (>= 4 chars) with `***`. A configured `User-Agent` header replaces the default; `X-Token`/`X-Beszel` entries are ignored.
+* **Redirects are never followed** (OkHttp would resend `X-Token` and header secrets to the `Location` host); a 3xx is a
+  `CONNECT_FAILED` with a non-secret message telling the user to configure the final URL.
+* **Cleartext and MITM**: `AgentConfig.isCleartext` is true for `http://`/`ws://` hubs; the app should warn. The hub's signature covers
+  **only the token**, not the connection: it proves the peer knows the hub key's signature of *this token*, but it can be replayed
+  by anyone who observed it, and over cleartext an attacker on the path can relay the whole session (and read the token, stats and
+  headers). Use https/wss for anything but a trusted LAN/VPN.
+* **Input limits**: before verification a WebSocket message above 256 KiB is refused (close 1009, `CONNECT_FAILED` "hub sent a message of
+  N bytes (limit L)"), after verification above 4 MiB (`LOST`); CBOR decoding is capped at 100 000 items (1 000 before verification)
+  and 64 levels. Caveat: OkHttp 4.12 has no frame-size option and buffers a whole message before our callback, so these limits bound
+  what the agent *does* with a message, not what a hostile peer can make OkHttp hold in memory.
+* Non-finite readings (NaN/Infinity) from the `StatsProvider` are sent as 0 so one bad sensor cannot make the hub reject the record.
 
 ## 3. SSH server (hub dials the phone) - EXPERIMENTAL
 `AgentConfig(experimentalSshServer = SshServerConfig(port = 45876, bindAddress = "0.0.0.0", idleTimeoutMs = 70_000, maxConnections = 4))`,
@@ -92,13 +109,18 @@ used with or without `hubUrl` (`hubUrl = null` = SSH only, then the supervisor d
 The hub must be able to reach the phone (same LAN/VPN); add the system in the hub with the phone's IP and port.
 * Offers exactly what the hub is configured with: `curve25519-sha256`, `ssh-ed25519` host key, `chacha20-poly1305@openssh.com`, auth
   `publickey` for the configured hub key(s) only. No pty, no exec, no env, no forwarding, no subsystems; only `session` + `shell`.
-  Server version `SSH-2.0-beszel_<agentVersion>`. 70 s idle timeout, connection cap, 30 s login grace, max 6 auth failures.
+  Server version `SSH-2.0-beszel_<agentVersion>`. 70 s idle timeout, max 6 authentication attempts (key queries count), and an **absolute** login deadline
+  (`loginTimeoutMs`, 30 s from accept, handshake + auth together, so dripping bytes cannot extend it). Peers still in the handshake have
+  their own small budget (`maxUnauthenticated`, default 2) independent of `maxConnections` (authenticated connections, default 4), so
+  they cannot crowd out the hub's established session; while both unauthenticated slots are busy a *new* hub connection waits until
+  one frees up (<= 30 s). An `accept()` error (EMFILE...) is logged, backed off and retried; a connection that fails to set up only
+  drops that connection. The registration message reports the actually bound SSH port (also for `port = 0`).
 * Per session (like `agent/server.go`), gated by the hub version in the client's version string: hub >= 0.13: one CBOR `HubRequest` on
   stdin -> one `AgentResponse` on stdout, `exit-status` 0 (CheckFingerprint -> Error "unsupported action"; unparsable request ->
   one-shot payload); hub 0.12.x: bare CBOR `CombinedData` without a request; hub < 0.12 would get JSON in the Go agent - **not
   implemented**, the session ends with exit status 1 (those hubs cannot render modern data anyway).
 * Differences to the Go agent: it listens always while started (Go only listens while the WebSocket is down); a bind failure is
-  reported in `status.ssh.lastError` (not thrown); host key persisted in `dataDir/ssh_host_key`.
+  reported in `status.ssh.lastError` (not thrown); host key persisted in `dataDir/ssh_host_key` (written owner-only via a 0600 temp file + atomic rename; a corrupt file is replaced with a warning in the log).
 * **Library verdict**: custom ~760-line implementation (`core/ssh/`), because Apache MINA SSHD is not credible on Android. Evidence
   (animal-sniffer 1.24 run of the android-api-level-26 signature over sshd-core+sshd-common 2.12.1, 1018 classes): 165 classes
   reference `org.slf4j` (mandatory dependency), 14 classes reference JDK packages that do not exist on Android (`javax.security.auth.login`,
@@ -127,7 +149,7 @@ The hub must be able to reach the phone (same LAN/VPN); add the system in the hu
 Android libraries), and it cannot see runtime behaviour. No instrumented/device test was run.
 
 ## 6. Tests
-`./gradlew :core:test` -> 95 tests: 88 hermetic (CBOR, golden vectors, mapper, hub key verification incl. negatives, backoff/reconnect
+`./gradlew :core:test` -> 116 tests: 109 hermetic (CBOR, golden vectors, mapper, hub key verification incl. negatives, backoff/reconnect
 with a fake WS hub, network loss via a freezing proxy, windows, stop/idempotency, thread-leak check, SSH server) and 7 `@Tag("hub")`.
 Hub tests run only when `BESZEL_HUB_URL` is set (admin `BESZEL_HUB_ADMIN_EMAIL`/`_PASSWORD`, default `test@example.com` /
 `beszel-test-pass-123`; `BESZEL_HUB_SSH_DIAL_HOST` = address the hub uses to reach the JVM, default 127.0.0.1):
@@ -141,7 +163,10 @@ over the same connection; SSH with a foreign key never served.
 
 ## 7. Open issues
 * SSH server unverified on Android; JSON (hub < 0.12) not implemented; hubs < 0.19 unsupported.
-* `caCertificatesPem` has no test. No test for an https/wss hub (only http/ws were exercised).
+* Not done (reviewer items deliberately skipped): SSH **Terrapin / strict-KEX** (`kex-strict-s-v00@openssh.com`) is not implemented and
+  **client-initiated re-keying** is not supported (a second KEXINIT after authentication is answered with UNIMPLEMENTED, so the peer's re-key fails); the hub never re-keys on
+  its short sessions, but a long-lived hub connection could in principle.
+* OkHttp 4.12 buffers a WebSocket message before the size check (see Input limits).
 * SLEEPY flapping to `down` and 1 sample per window are hub-side facts.
 * `Info.Hostname` etc. (deprecated fields) are not sent; the hub shows details from `Details` only.
 * No GPU/containers/SMART/fans/services data by design (never faked).
