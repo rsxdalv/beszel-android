@@ -87,6 +87,9 @@ class FakeHubAgentTest {
             assertNotNull(st.lastDataServedAtMs); assertNotNull(st.connectedSinceMs); assertEquals(1, st.verifiedConnections)
             assertTrue(st.running)
         } finally { agent.stop() }
+        // status callbacks are delivered asynchronously: wait for the final DISCONNECTED one
+        val deadline = System.currentTimeMillis() + 5_000
+        while (states.size < 5 && System.currentTimeMillis() < deadline) Thread.sleep(10)
         assertEquals(listOf(ConnectionState.DISCONNECTED, ConnectionState.CONNECTING, ConnectionState.VERIFYING, ConnectionState.CONNECTED, ConnectionState.DISCONNECTED), states.toList().take(5))
         assertFalse(agent.status.running)
     }
