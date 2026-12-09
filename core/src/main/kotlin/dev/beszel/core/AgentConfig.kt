@@ -1,0 +1,165 @@
+package dev.beszel.core
+
+import dev.beszel.core.crypto.HubPublicKey
+import java.io.File
+import java.net.URI
+
+/** Optional diagnostics sink (no android.util.Log in :core). Called from internal threads; must not block. */
+fun interface AgentLogger {
+    fun log(level: Level, message: String, error: Throwable?)
+
+    enum class Level { DEBUG, INFO, WARN, ERROR }
+
+    companion object {
+        val NONE = AgentLogger { _, _, _ -> }
+    }
+}
+
+/**
+ * Reconnect policy for ALWAYS_ON: delay before attempt n (n = 0, 1, ...) is
+ * `min(max, initial * multiplier^n)`, then randomised to `[delay * (1 - jitter), delay]` ("equal jitter" family),
+ * so a hub restart does not make every agent come back in the same second.
+ */
+data class BackoffPolicy(
+    val initialMs: Long = 1_000,
+    val maxMs: Long = 60_000,
+    val multiplier: Double = 2.0,
+    val jitter: Double = 0.5,
+    /** Minimum delay used after an authentication failure (wrong token / key): retrying fast cannot fix it. */
+    val authFailureMinMs: Long = 30_000,
+) {
+    init {
+        require(initialMs > 0 && maxMs >= initialMs && multiplier >= 1.0 && jitter in 0.0..1.0)
+    }
+
+    fun delayMs(attempt: Int, random: java.util.Random, authFailure: Boolean = false): Long {
+        var d = initialMs.toDouble()
+        repeat(attempt.coerceAtMost(40)) { d = (d * multiplier).coerceAtMost(maxMs.toDouble()) }
+        var capped = d.coerceAtMost(maxMs.toDouble()).toLong()
+        if (authFailure) capped = capped.coerceAtLeast(authFailureMinMs)
+        val low = capped * (1.0 - jitter)
+        return (low + random.nextDouble() * (capped - low)).toLong().coerceAtLeast(1)
+    }
+}
+
+/**
+ * EXPERIMENTAL: hub -> agent SSH server (the hub dials this device, like for a normal Beszel agent on :45876).
+ * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised. Verified against a real hub on a JVM;
+ * NOT verified on a real Android device (see docs/CORE_API.md). Needs the phone to be reachable from the hub.
+ * The host key is persisted in `dataDir/ssh_host_key` when [AgentConfig.dataDir] is set, otherwise generated per start.
+ */
+data class SshServerConfig(
+    /** TCP port; 0 picks a free one (see [SshStatus.port] for the bound port). */
+    val port: Int = 45876,
+    /** Interface to bind; "0.0.0.0" = all. */
+    val bindAddress: String = "0.0.0.0",
+    /** Connections without traffic for this long are closed (the Go agent uses 70 s). */
+    val idleTimeoutMs: Long = 70_000,
+    /** Simultaneous connections; further ones are closed at once. A hub keeps a single one. */
+    val maxConnections: Int = 4,
+)
+
+/**
+ * Everything the agent needs. Mirrors the real agent's environment variables:
+ * HUB_URL, TOKEN, KEY, HUB_HEADERS, SYSTEM_NAME, data dir (fingerprint), plus SSH (LISTEN) and timing knobs.
+ */
+data class AgentConfig(
+    /** `http(s)://hub:8090` (or ws/wss). Null = SSH-only mode (needs [experimentalSshServer]). */
+    val hubUrl: String? = null,
+    /** Registration token shown in the hub's "Add system" dialog (<= 64 chars). */
+    val token: String = "",
+    /** Hub public key(s) in authorized_keys format (the hub's "KEY"). One `ssh-ed25519 AAAA...` per line. */
+    val hubPublicKeys: String,
+    /** Reported as Info.AgentVersion and `X-Beszel`; must be semver >= 0.13.0 (the hub gates wire formats on it). */
+    val agentVersion: String = DEFAULT_AGENT_VERSION,
+    /** Extra WebSocket handshake headers (HUB_HEADERS), e.g. Cloudflare Access. `X-Token` / `X-Beszel` are ignored. */
+    val hubHeaders: List<Pair<String, String>> = emptyList(),
+    /** Directory to persist the fingerprint in (file `fingerprint`). Strongly recommended. */
+    val dataDir: File? = null,
+    /** Optional name suggested to the hub when a universal token creates the system (SYSTEM_NAME). */
+    val systemName: String? = null,
+    /** Stable per-install input for the fingerprint (e.g. derived from ANDROID_ID); default: hostname+cpu+model. */
+    val fingerprintSeed: String? = null,
+    /** Extra trusted CA certificates (PEM, CA_CERT_FILE equivalent) for a private https hub; null = system roots. */
+    val caCertificatesPem: String? = null,
+    val userAgent: String = DEFAULT_USER_AGENT,
+    val connectTimeoutMs: Long = 15_000,
+    /** WebSocket ping interval (keeps NAT mappings alive, detects dead links within ~2x this). */
+    val pingIntervalMs: Long = 30_000,
+    /** Max time between WebSocket open and the hub's CheckFingerprint challenge before giving up. */
+    val verifyTimeoutMs: Long = 20_000,
+    val backoff: BackoffPolicy = BackoffPolicy(),
+    val experimentalSshServer: SshServerConfig? = null,
+    val logger: AgentLogger = AgentLogger.NONE,
+) {
+    /** Parsed hub keys; throws [dev.beszel.core.crypto.HubKeyException] at construction if unusable. */
+    val parsedHubKeys: List<HubPublicKey> = HubPublicKey.parseAuthorizedKeys(hubPublicKeys)
+
+    /** `ws(s)://host/<base path>/api/beszel/agent-connect`, null if [hubUrl] is null. */
+    val webSocketUrl: String? = hubUrl?.let { buildWebSocketUrl(it) }
+
+    init {
+        if (hubUrl == null) {
+            require(experimentalSshServer != null) { "either hubUrl (WebSocket) or experimentalSshServer must be configured" }
+        } else {
+            require(token.isNotBlank()) { "token is required for WebSocket mode" }
+            require(token.length <= 64) { "token longer than 64 characters is rejected by the hub" }
+        }
+        require(isSupportedAgentVersion(agentVersion)) { "agentVersion must be semver >= 0.13.0, got '$agentVersion'" }
+        require(connectTimeoutMs > 0 && pingIntervalMs >= 0 && verifyTimeoutMs > 0)
+    }
+
+    companion object {
+        /** Beszel protocol version this library implements. */
+        const val DEFAULT_AGENT_VERSION = "0.21.2"
+        const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        private val SEMVER = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$")
+
+        fun isSupportedAgentVersion(v: String): Boolean {
+            val m = SEMVER.matchEntire(v) ?: return false
+            val (maj, min, _) = m.destructured
+            val major = maj.toLongOrNull() ?: return false
+            val minor = min.toLongOrNull() ?: return false
+            return major > 0 || minor >= 13
+        }
+
+        /** Same transformation as the Go agent: https -> wss, http -> ws, path = join(base path, "api/beszel/agent-connect"). */
+        fun buildWebSocketUrl(hubUrl: String): String {
+            val uri = try { URI(hubUrl.trim()) } catch (e: Exception) { throw IllegalArgumentException("invalid hubUrl: ${e.message}") }
+            val scheme = when (uri.scheme?.lowercase()) {
+                "https", "wss" -> "wss"
+                "http", "ws" -> "ws"
+                else -> throw IllegalArgumentException("hubUrl must start with http://, https://, ws:// or wss://")
+            }
+            val host = uri.host ?: throw IllegalArgumentException("hubUrl must include a host")
+            val port = if (uri.port >= 0) ":${uri.port}" else ""
+            val hostPart = host // java.net.URI already keeps the brackets of IPv6 literals
+            val base = (uri.rawPath ?: "").trim('/')
+            val path = if (base.isEmpty()) "api/beszel/agent-connect" else "$base/api/beszel/agent-connect"
+            return "$scheme://$hostPart$port/$path"
+        }
+
+        /**
+         * Parses the HUB_HEADERS format: comma/newline separated `Name: value` entries. Throws on malformed entries
+         * (error messages never contain the value, it is usually a secret).
+         */
+        fun parseHubHeaders(raw: String): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>()
+            if (raw.isBlank()) return out
+            var i = 0
+            for (entry in raw.split(',', '\n', '\r').filter { it.isNotEmpty() }) {
+                i++
+                val idx = entry.indexOf(':')
+                val name = if (idx > 0) entry.substring(0, idx).trim() else ""
+                val value = if (idx > 0) entry.substring(idx + 1).trim() else ""
+                require(idx > 0 && name.isNotEmpty() && name.all { it.code in 33..126 && it != ':' }) {
+                    "invalid HUB_HEADERS: entry $i is not a valid 'Name: value' pair"
+                }
+                require(value.all { it == '\t' || it.code in 32..126 }) { "invalid HUB_HEADERS: invalid value for header '$name'" }
+                out.add(name to value)
+            }
+            return out
+        }
+    }
+}

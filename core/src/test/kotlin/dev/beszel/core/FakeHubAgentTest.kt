@@ -1,0 +1,378 @@
+package dev.beszel.core
+
+import dev.beszel.core.cbor.asMap
+import dev.beszel.core.testutil.FakeHub
+import dev.beszel.core.testutil.FakeStatsProvider
+import dev.beszel.core.testutil.FreezableProxy
+import dev.beszel.core.testutil.HubScript
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Agent behaviour against a scripted fake hub (hermetic): protocol flow, reconnects, windows, failure modes, threads. */
+class FakeHubAgentTest {
+    private lateinit var hub: FakeHub
+    private lateinit var dataDir: File
+    private val fast = BackoffPolicy(initialMs = 100, maxMs = 400, multiplier = 2.0, jitter = 0.0, authFailureMinMs = 100)
+
+    @BeforeEach fun setUp() { hub = FakeHub(); dataDir = Files.createTempDirectory("core-fake").toFile() }
+    @AfterEach fun tearDown() { hub.close(); dataDir.deleteRecursively() }
+
+    private fun cfg(
+        url: String = hub.url, backoff: BackoffPolicy = fast, ping: Long = 0, headers: List<Pair<String, String>> = emptyList(),
+        connectTimeout: Long = 3_000, verifyTimeout: Long = 3_000, key: String = hub.authorizedKey,
+    ) = AgentConfig(
+        hubUrl = url, token = hub.token, hubPublicKeys = key, dataDir = dataDir, backoff = backoff, pingIntervalMs = ping,
+        hubHeaders = headers, connectTimeoutMs = connectTimeout, verifyTimeoutMs = verifyTimeout, systemName = "My Phone",
+    )
+
+    private fun <T : Any> await(timeoutMs: Long = 5_000, what: String = "condition", f: () -> T?): T {
+        val end = System.nanoTime() + timeoutMs * 1_000_000
+        while (System.nanoTime() < end) { f()?.let { return it }; Thread.sleep(10) }
+        throw AssertionError("timed out waiting for $what")
+    }
+
+    // ------------------------------------------------------------------------------------------- protocol flow
+
+    @Test fun handshakeCarriesTokenVersionUserAgentAndCustomHeadersButNotReservedOnes() {
+        val agent = BeszelAgent(cfg(headers = listOf("CF-Access-Client-Id" to "abc", "X-Token" to "evil", "x-beszel" to "9.9.9")), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connect") { hub.upgradeRequests.firstOrNull() }
+            val r = hub.upgradeRequests.first()
+            assertEquals("/api/beszel/agent-connect", r.path)
+            assertEquals(hub.token, r.getHeader("X-Token"))
+            assertEquals("0.21.2", r.getHeader("X-Beszel"))
+            assertEquals("abc", r.getHeader("CF-Access-Client-Id"))
+            assertTrue(r.getHeader("User-Agent")!!.startsWith("Mozilla/5.0"))
+            assertEquals("websocket", r.getHeader("Upgrade")!!.lowercase())
+        } finally { agent.stop() }
+    }
+
+    @Test fun alwaysOnServesTheHubsRequestsAndReportsStatus() {
+        val states = CopyOnWriteArrayList<ConnectionState>()
+        val agent = BeszelAgent(cfg(), FakeStatsProvider(), AgentListener { s -> if (states.lastOrNull() != s.state) states += s.state })
+        agent.start()
+        try {
+            await(what = "CONNECTED") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+            val side = await(what = "connection") { hub.connections.firstOrNull() }
+            await(what = "all answers") { if (agent.status.requestsServed >= 5) true else null }
+            // fingerprint answer: {0: id 1, 2: {0: fingerprint}} (no sysinfo requested)
+            val fp = side.awaitMessage { it[0L] == 1L }!!
+            assertEquals(48, (fp[2L].asMap()!![0L] as String).length)
+            assertNull(fp[2L].asMap()!![1L])
+            // GetData answer carries CombinedData with details (first default-interval response)
+            val data = side.awaitMessage { it[0L] == 100L }!![1L].asMap()!!
+            assertEquals(2L, data[1L].asMap()!![20L], "connection type websocket")
+            assertEquals("Pixel-Test", data[4L].asMap()!![0L])
+            assertEquals(12.35, data[0L].asMap()!![0L])
+            // side requests answered gracefully (same payloads the Go agent sends without the feature)
+            assertEquals(emptyMap<Any?, Any?>(), side.awaitMessage { it[0L] == 200L }!![5L])
+            assertTrue(side.awaitMessage { it[0L] == 201L }!!.containsKey(7L) && side.allReceived.first { it[0L] == 201L }[7L] == null)
+            assertEquals(emptyMap<Any?, Any?>(), side.awaitMessage { it[0L] == 202L }!![7L])
+            val st = agent.status
+            assertEquals(1, st.dataRequestsServed); assertEquals(5, st.requestsServed)
+            assertNotNull(st.lastDataServedAtMs); assertNotNull(st.connectedSinceMs); assertEquals(1, st.verifiedConnections)
+            assertTrue(st.running)
+        } finally { agent.stop() }
+        assertEquals(listOf(ConnectionState.DISCONNECTED, ConnectionState.CONNECTING, ConnectionState.VERIFYING, ConnectionState.CONNECTED, ConnectionState.DISCONNECTED), states.toList().take(5))
+        assertFalse(agent.status.running)
+    }
+
+    @Test fun fingerprintAnswerCarriesSystemInfoWhenTheHubAsksForIt() {
+        hub.script = { HubScript().apply { needSysInfo = true; dataRequests = 0 } }
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            val fp = side.awaitMessage { it[0L] == 1L }!![2L].asMap()!!
+            assertEquals("Pixel-Test", fp[1L]); assertEquals("45876", fp[2L]); assertEquals("My Phone", fp[3L])
+        } finally { agent.stop() }
+    }
+
+    @Test fun persistedFingerprintIsStableAcrossAgentInstances() {
+        fun fp(): String {
+            val a = BeszelAgent(cfg(), FakeStatsProvider()); a.start()
+            val side = await(what = "conn") { hub.connections.lastOrNull { it.awaitMessage(10) { m -> m[0L] == 1L } != null } }
+            val v = side.allReceived.first { it[0L] == 1L }[2L].asMap()!![0L] as String
+            a.stop(); return v
+        }
+        val first = fp()
+        val second = fp()
+        assertEquals(first, second)
+        assertEquals(first, File(dataDir, "fingerprint").readText().trim())
+    }
+
+    // --------------------------------------------------------------------------------------------- failure modes
+
+    @Test fun hubWithWrongKeySignatureIsNeverServedAndIsDisconnected() {
+        hub.script = { HubScript().apply { signWithWrongKey = true; dataRequests = 1 } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(5_000, 5_000, 1.0, 0.0, 5_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            await(what = "closed by agent") { if (side.closedByPeer) true else null }
+            assertEquals(1008, side.closeCode)
+            assertNull(side.allReceived.firstOrNull { it[0L] == 1L }, "no fingerprint must be revealed to an unverified hub")
+            assertNull(side.allReceived.firstOrNull { it.containsKey(1L) }, "no data must be sent")
+            assertEquals(0, agent.status.dataRequestsServed)
+            assertTrue(agent.status.lastError!!.contains("signature"))
+        } finally { agent.stop() }
+    }
+
+    @Test fun requestBeforeVerificationIsNotAnsweredAndConnectionDropped() {
+        hub.script = { HubScript().apply { requestDataBeforeVerification = true; sendChallenge = false } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(5_000, 5_000, 1.0, 0.0, 5_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            await(what = "closed by agent") { if (side.closedByPeer) true else null }
+            assertEquals(0, side.allReceived.size)
+            assertEquals(0, agent.status.requestsServed)
+        } finally { agent.stop() }
+    }
+
+    @Test fun silentEndpointThatNeverChallengesIsDroppedAfterVerifyTimeout() {
+        hub.script = { HubScript().apply { sendChallenge = false } }
+        val r = BeszelAgent(cfg(verifyTimeout = 300), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 5_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+        assertTrue(r.error!!.contains("no challenge"))
+        assertTrue(r.durationMs in 250..2_500, "was ${r.durationMs}")
+    }
+
+    @Test fun http401IsAuthFailureAndBackoffHonoursTheAuthFloor() {
+        hub.script = { HubScript().apply { rejectWithStatus = 401 } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(50, 100, 2.0, 0.0, authFailureMinMs = 700)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "2 attempts", timeoutMs = 5_000) { if (hub.connectionCount >= 2) true else null }
+            val gap = hub.connectTimes[1] - hub.connectTimes[0]
+            assertTrue(gap >= 650, "retry after auth failure came after only $gap ms")
+            assertTrue(agent.status.lastError!!.contains("401"))
+            assertEquals(0, agent.status.verifiedConnections)
+        } finally { agent.stop() }
+    }
+
+    @Test fun hubRejectionTextAfterFingerprintIsReportedAsAuthFailure() {
+        hub.script = { HubScript().apply { closeReasonAfterFingerprint = "fingerprint mismatch" } }
+        val r = BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 5_000))
+        assertEquals(WindowEnd.AUTH_FAILED, r.end, r.toString())
+        assertTrue(r.error!!.contains("fingerprint mismatch"))
+    }
+
+    // ------------------------------------------------------------------------------------- reconnect / network loss
+
+    @Test fun reconnectsForeverWithExponentialBackoff() {
+        // the hub drops every connection shortly after verification
+        hub.script = { HubScript().apply { closeAfterMs = 30; dataRequests = 1 } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(150, 600, 2.0, 0.0)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(timeoutMs = 10_000, what = "6 connections") { if (hub.connectionCount >= 6) true else null }
+            val gaps = hub.connectTimes.zipWithNext { a, b -> b - a }.take(5)
+            // expected delays after each drop: 150, 300, 600, 600, 600 (+ the ~30 ms the connection lived + connect overhead)
+            val expected = listOf(150L, 300, 600, 600, 600)
+            gaps.forEachIndexed { i, g ->
+                assertTrue(g >= expected[i], "gap $i = $g ms, expected >= ${expected[i]}")
+                assertTrue(g < expected[i] + 1_200, "gap $i = $g ms way above expected ${expected[i]}")
+            }
+            assertTrue(agent.status.verifiedConnections >= 5)
+            assertTrue(agent.status.connectAttempts >= 6)
+        } finally { agent.stop() }
+    }
+
+    @Test fun backoffResetsAfterAStableConnection() {
+        // 1st connection dies instantly, 2nd lives long (> stable threshold is 20 s, too slow for a test) -> covered
+        // by BackoffPolicy tests; here we only check that a successful serve resets nothing prematurely.
+        hub.script = { n -> HubScript().apply { closeAfterMs = if (n < 2) 20 else null } }
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        agent.start()
+        try {
+            await(timeoutMs = 5_000, what = "3 connections, last stays") { if (hub.connectionCount >= 3) true else null }
+            Thread.sleep(600)
+            assertEquals(3, hub.connectionCount, "a healthy third connection must not be torn down")
+            assertEquals(ConnectionState.CONNECTED, agent.status.state)
+        } finally { agent.stop() }
+    }
+
+    @Test fun networkLossWithoutAnyFinOrRstIsDetectedByPingAndRecovers() {
+        hub.script = { HubScript().apply { dataRequests = 1 } }
+        FreezableProxy("127.0.0.1", hub.server.port).use { proxy ->
+            val agent = BeszelAgent(
+                cfg(url = "http://127.0.0.1:${proxy.port}", ping = 200, connectTimeout = 800, backoff = BackoffPolicy(100, 300, 2.0, 0.0)),
+                FakeStatsProvider(),
+            )
+            agent.start()
+            try {
+                await(what = "CONNECTED") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+                proxy.frozen = true // wifi disappears: sockets stay open, nothing flows
+                await(timeoutMs = 5_000, what = "agent notices dead link") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
+                await(what = "error recorded") { agent.status.lastError }
+                Thread.sleep(500) // a couple of failed reconnects while the network is gone
+                assertTrue(agent.status.connectAttempts >= 2)
+                proxy.dropAll(); proxy.frozen = false // network back
+                await(timeoutMs = 8_000, what = "reconnected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED && it.verifiedConnections >= 2 } }
+                await(what = "data served on the new connection") { if (agent.status.dataRequestsServed >= 2) true else null }
+            } finally { agent.stop() }
+        }
+    }
+
+    @Test fun networkChangedSkipsTheBackoffWaitAndReconnectsAtOnce() {
+        hub.script = { HubScript().apply { dataRequests = 1 } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(60_000, 60_000, 1.0, 0.0, 60_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+            agent.networkChanged()
+            await(timeoutMs = 3_000, what = "reconnect without waiting 60 s") { if (hub.connectionCount >= 2 && agent.status.verifiedConnections >= 2) true else null }
+        } finally { agent.stop() }
+    }
+
+    // --------------------------------------------------------------------------------------------------- windows
+
+    @Test fun windowServesOnceLingersAndDisconnectsCleanly() {
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        val r = agent.runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 400, minDataRequests = 1))
+        assertEquals(WindowEnd.SERVED, r.end, r.toString())
+        assertEquals(1, r.dataRequestsServed); assertEquals(5, r.requestsServed) // fingerprint + data + 3 side requests
+        assertTrue(r.durationMs in 400..4_000, "was ${r.durationMs}")
+        val side = hub.connections.first()
+        await(what = "hub saw a close") { if (side.closedByPeer) true else null }
+        assertEquals(1000, side.closeCode, "graceful close")
+        assertEquals(ConnectionState.DISCONNECTED, agent.status.state)
+        assertFalse(agent.status.running)
+        // can run another window afterwards
+        assertEquals(WindowEnd.SERVED, agent.runWindow(WindowOptions(lingerAfterLastRequestMs = 0)).end)
+    }
+
+    @Test fun windowWaitsForSecondDataRequestWhenAsked() {
+        hub.script = { HubScript().apply { dataRequests = 2; dataIntervalMs = 700 } }
+        val r = BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 100, minDataRequests = 2))
+        assertEquals(WindowEnd.SERVED, r.end, r.toString())
+        assertEquals(2, r.dataRequestsServed)
+        assertTrue(r.durationMs >= 700)
+    }
+
+    @Test fun windowTimesOutWhenTheHubNeverAsks() {
+        hub.script = { HubScript().apply { dataRequests = 0 } }
+        val r = BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 800))
+        assertEquals(WindowEnd.TIMEOUT, r.end, r.toString())
+        assertEquals(0, r.dataRequestsServed); assertEquals(1, r.requestsServed) // only the fingerprint
+        assertTrue(r.durationMs in 700..3_000)
+    }
+
+    @Test fun windowReportsConnectFailedWhenNothingListens() {
+        val dead = FakeHub().also { it.close() }
+        val r = BeszelAgent(cfg(url = dead.url), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 5_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+        assertNotNull(r.error)
+    }
+
+    @Test fun windowReportsAuthFailedOn401AndOnBadHubSignature() {
+        hub.script = { HubScript().apply { rejectWithStatus = 401 } }
+        assertEquals(WindowEnd.AUTH_FAILED, BeszelAgent(cfg(), FakeStatsProvider()).runWindow().end)
+        hub.script = { HubScript().apply { signWithWrongKey = true } }
+        assertEquals(WindowEnd.AUTH_FAILED, BeszelAgent(cfg(), FakeStatsProvider()).runWindow().end)
+    }
+
+    @Test fun windowReportsConnectionLostWhenHubDropsBeforeServing() {
+        hub.script = { HubScript().apply { dataRequests = 1; dataIntervalMs = 0; closeAfterMs = 0; sendSideRequests = false } }
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        val r = agent.runWindow(WindowOptions(maxDurationMs = 5_000, minDataRequests = 3))
+        assertEquals(WindowEnd.CONNECTION_LOST, r.end, r.toString())
+    }
+
+    @Test fun windowCanBeCancelledByStopFromAnotherThread() {
+        hub.script = { HubScript().apply { dataRequests = 0 } }
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        thread { Thread.sleep(400); agent.stop() }
+        val r = agent.runWindow(WindowOptions(maxDurationMs = 20_000))
+        assertEquals(WindowEnd.CANCELLED, r.end, r.toString())
+        assertTrue(r.durationMs < 5_000)
+    }
+
+    @Test fun windowAndAlwaysOnAreMutuallyExclusive() {
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        agent.start()
+        try {
+            assertFailsWith<IllegalStateException> { agent.runWindow() }
+        } finally { agent.stop() }
+        val gate = CountDownLatch(1)
+        hub.script = { HubScript().apply { dataRequests = 0 } }
+        val t = thread { gate.countDown(); agent.runWindow(WindowOptions(maxDurationMs = 1_500)) }
+        gate.await(); Thread.sleep(300)
+        assertFailsWith<IllegalStateException> { agent.start() }
+        t.join()
+    }
+
+    @Test fun slowSamplingDoesNotBlockTheSocketAndStillAnswers() {
+        val provider = FakeStatsProvider().apply { sampleDelayMs = 700 }
+        val r = BeszelAgent(cfg(ping = 100), provider).runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 100))
+        assertEquals(WindowEnd.SERVED, r.end, r.toString())
+    }
+
+    @Test fun providerFailureYieldsErrorReplyAndKeepsConnectionAlive() {
+        val provider = FakeStatsProvider().apply { failNext = true }
+        val agent = BeszelAgent(cfg(), provider)
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            val err = side.awaitMessage { it[0L] == 100L }!!
+            assertEquals("agent error: boom", err[3L])
+            assertEquals(ConnectionState.CONNECTED, agent.status.state)
+            assertEquals(0, agent.status.dataRequestsServed)
+        } finally { agent.stop() }
+    }
+
+    // ---------------------------------------------------------------------------------------- lifecycle / threads
+
+    @Test fun stopIsIdempotentPromptAndSafeFromTheListenerThread() {
+        val stopped = CountDownLatch(1)
+        lateinit var agent: BeszelAgent
+        val stopOnConnect = java.util.concurrent.atomic.AtomicBoolean(true)
+        agent = BeszelAgent(cfg(), FakeStatsProvider(), AgentListener { s ->
+            if (s.state == ConnectionState.CONNECTED && stopOnConnect.getAndSet(false)) { agent.stop(); stopped.countDown() }
+        })
+        agent.start()
+        assertTrue(stopped.await(5, TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        agent.stop(); agent.stop()
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 2_000)
+        assertFalse(agent.status.running)
+        val connections = hub.connectionCount
+        Thread.sleep(500)
+        assertEquals(connections, hub.connectionCount, "no reconnect after stop()")
+        // restartable
+        agent.start(); await(what = "connected again") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+        agent.stop()
+    }
+
+    @Test fun noThreadsLeakAfterManyStartStopAndWindowCycles() {
+        fun ours() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("beszel-") }
+        fun nonDaemonOurs() = Thread.getAllStackTraces().keys.filter { it.isAlive && !it.isDaemon && (it.name.startsWith("beszel-") || it.name.startsWith("OkHttp")) }.map { it.name }
+        hub.script = { HubScript().apply { dataRequests = 1 } }
+        repeat(5) {
+            val a = BeszelAgent(cfg(), FakeStatsProvider())
+            a.start(); await(what = "connected") { a.status.takeIf { s -> s.state == ConnectionState.CONNECTED } }; a.stop()
+        }
+        repeat(3) { assertEquals(WindowEnd.SERVED, BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(lingerAfterLastRequestMs = 0)).end) }
+        // also an agent that never managed to connect
+        BeszelAgent(cfg(url = FakeHub().also { it.close() }.url), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 3_000))
+        await(timeoutMs = 8_000, what = "beszel threads gone (left: ${ours().map { it.name }})") { if (ours().isEmpty()) true else null }
+        assertEquals(emptyList<String>(), nonDaemonOurs(), "agent and OkHttp threads must never keep a JVM alive")
+        // OkHttp's own shared TaskRunner threads are daemon and expire by themselves; report for the record
+        println("remaining OkHttp threads: " + Thread.getAllStackTraces().keys.filter { it.name.startsWith("OkHttp") }.map { "${it.name} daemon=${it.isDaemon}" })
+    }
+}
