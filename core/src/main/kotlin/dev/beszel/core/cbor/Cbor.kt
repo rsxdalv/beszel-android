@@ -49,6 +49,9 @@ class CborWriter {
         return this
     }
 
+    /** [double] for wire data: NaN/Infinity (a bad sensor reading) become 0, the hub would drop a record it cannot store. */
+    fun finiteDouble(v: Double): CborWriter = double(if (v.isFinite()) v else 0.0)
+
     fun bool(v: Boolean): CborWriter { out.write(if (v) 0xf5 else 0xf4); return this }
     fun nullValue(): CborWriter { out.write(0xf6); return this }
 

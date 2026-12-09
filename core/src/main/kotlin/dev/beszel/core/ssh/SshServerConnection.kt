@@ -11,6 +11,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.Socket
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.locks.ReentrantLock
@@ -42,17 +46,31 @@ internal class SshHostKey private constructor(private val seed: ByteArray, val p
     companion object {
         const val FILE_NAME = "ssh_host_key"
 
-        fun loadOrCreate(dir: File?): SshHostKey {
+        fun loadOrCreate(dir: File?, log: AgentLogger = AgentLogger.NONE): SshHostKey {
             val file = dir?.let { File(it, FILE_NAME) }
             val existing = try { file?.takeIf { it.isFile }?.readBytes() } catch (e: IOException) { null }
             if (existing != null && existing.size == 32) return fromSeed(existing)
+            if (file != null && file.exists()) log.log(AgentLogger.Level.WARN, "ssh host key file is unreadable or corrupt (${existing?.size ?: "?"} bytes); generating a new one", null)
             val kp = Ed25519Sign.KeyPair.newKeyPair()
             val key = SshHostKey(kp.privateKey, kp.publicKey)
-            if (file != null) try {
-                file.parentFile?.mkdirs(); file.writeBytes(kp.privateKey)
-                file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true)
-            } catch (e: IOException) { /* an ephemeral key per start is fine, the hub does not check it */ }
+            if (file != null) try { writePrivate(file, kp.privateKey) } catch (e: IOException) {
+                log.log(AgentLogger.Level.WARN, "cannot persist the ssh host key, using an ephemeral one: ${e.message}", null) // the hub does not check it
+            }
             return key
+        }
+
+        /** Owner-only from the first byte: temp file created with 0600, then renamed over the target. */
+        private fun writePrivate(file: File, data: ByteArray) {
+            val dir = (file.absoluteFile.parentFile ?: throw IOException("no parent directory")).also { it.mkdirs() }.toPath()
+            val perms = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+            val tmp = try { Files.createTempFile(dir, FILE_NAME, ".tmp", perms) } catch (e: UnsupportedOperationException) {
+                Files.createTempFile(dir, FILE_NAME, ".tmp").also { t -> t.toFile().let { f -> f.setReadable(false, false); f.setReadable(true, true); f.setWritable(false, false); f.setWritable(true, true) } }
+            }
+            try {
+                Files.write(tmp, data)
+                try { Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+                catch (e: AtomicMoveNotSupportedException) { Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            } finally { Files.deleteIfExists(tmp) }
         }
 
         fun fromSeed(seed: ByteArray) = SshHostKey(seed, Ed25519Sign.KeyPair.newKeyPairFromSeed(seed).publicKey)

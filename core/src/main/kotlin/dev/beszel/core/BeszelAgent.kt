@@ -183,7 +183,7 @@ class BeszelAgent(
         val s: WsSession
         synchronized(lifecycle) {
             if (stopRequested) return null
-            s = WsSession(config, core, verifier, fingerprint, http!!.client, host)
+            s = WsSession(config, core, verifier, fingerprint, http!!.client, host, sshPort = { ssh?.boundPort })
             activeSession = s
         }
         update { copy(connectAttempts = connectAttempts + 1) }
@@ -249,7 +249,7 @@ class BeszelAgent(
                     }
                 }
             }
-            val s = WsSession(config, core, verifier, fingerprint, clients.client, host)
+            val s = WsSession(config, core, verifier, fingerprint, clients.client, host, sshPort = { ssh?.boundPort })
             session = s
             synchronized(lifecycle) { activeSession = s }
             s.start()

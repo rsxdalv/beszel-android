@@ -61,7 +61,7 @@ internal class SshAgentServer(
         synchronized(lock) {
             if (serverSocket != null) return
             stopped = false
-            hostKey = SshHostKey.loadOrCreate(config.dataDir)
+            hostKey = SshHostKey.loadOrCreate(config.dataDir, log)
             val ss = try {
                 serverSocketFactory().apply {
                     reuseAddress = true

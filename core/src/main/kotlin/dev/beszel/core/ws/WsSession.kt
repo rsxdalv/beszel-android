@@ -67,6 +67,8 @@ internal class WsSession(
     private val fingerprint: String,
     private val client: OkHttpClient,
     private val host: SessionHost,
+    /** The SSH port reported to the hub on registration (the port actually bound, not 0); null = not listening. */
+    private val sshPort: () -> Int? = { null },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val log = config.safeLogger
@@ -183,7 +185,7 @@ internal class WsSession(
             Reply.Fingerprint(
                 fingerprint,
                 hostname = core.deviceInfo().hostname,
-                port = (config.experimentalSshServer?.port ?: 45876).toString(),
+                port = (sshPort()?.takeIf { it > 0 } ?: 45876).toString(),
                 name = config.systemName,
             )
         } else Reply.Fingerprint(fingerprint)

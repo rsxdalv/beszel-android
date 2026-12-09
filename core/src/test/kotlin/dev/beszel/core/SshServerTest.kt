@@ -325,4 +325,19 @@ class SshServerTest {
     @Test fun sshOnlyModeRequiresTheExperimentalFlag() {
         assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine()) }
     }
+
+    /** Regression: a corrupt host key file was replaced silently; the file was created world-readable before chmod. */
+    @Test fun corruptHostKeyIsReplacedWithALogLineAndStaysOwnerOnly() {
+        val keyFile = File(dataDir, "ssh_host_key")
+        keyFile.writeBytes(ByteArray(5))
+        val logged = ArrayList<String>()
+        val config = AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine(), dataDir = dataDir,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"), logger = AgentLogger { _, m, _ -> logged += m })
+        val agent = BeszelAgent(config, FakeStatsProvider()); agents += agent
+        agent.start()
+        assertTrue(logged.any { it.contains("corrupt") }, logged.toString())
+        assertEquals(32L, keyFile.length())
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(keyFile.toPath())))
+        assertEquals(listOf("ssh_host_key"), dataDir.list()!!.filter { it.startsWith("ssh_host_key") }, "no temp file left behind")
+    }
 }

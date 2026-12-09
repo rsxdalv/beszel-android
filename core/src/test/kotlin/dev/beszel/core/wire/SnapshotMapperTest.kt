@@ -161,4 +161,26 @@ class SnapshotMapperTest {
         assertEquals(6, SnapshotMapper("0.21.2").details(info.copy(cores = 0, threads = 6)).cores)
         assertNotNull(d)
     }
+
+    /** Regression: one NaN/Infinity reading was encoded as such and the hub dropped the whole record. */
+    @Test fun nonFiniteReadingsNeverReachTheWire() {
+        val nan = Double.NaN; val inf = Double.POSITIVE_INFINITY
+        val bad = DeviceSnapshot(
+            timestampMs = 1, uptimeSeconds = 5, cpuPercent = nan, loadAvg = listOf(nan, inf, 1.0),
+            memTotalBytes = 0, memUsedBytes = 0, temperaturesC = mapOf("a" to inf, "b" to nan, "c" to 40.0),
+            disks = listOf(DiskUsage("data", "/data", 0, 0)), battery = BatteryReading(50, BatteryState.CHARGING),
+        )
+        val data = SnapshotMapper("0.21.2").map(info, bad, 60_000, ConnectionType.WEBSOCKET, true)
+        val tree = dev.beszel.core.cbor.CborReader.decode(dev.beszel.core.cbor.CborWriter().also { data.encode(it) }.toByteArray())
+        fun walk(v: Any?) {
+            when (v) {
+                is Double -> assertTrue(v.isFinite(), "non-finite double on the wire")
+                is Map<*, *> -> v.forEach { (k, x) -> walk(k); walk(x) }
+                is List<*> -> v.forEach { walk(it) }
+            }
+        }
+        walk(tree)
+        assertEquals(0.0, (tree as Map<*, *>).let { (it[0L] as Map<*, *>)[0L] })
+        assertEquals(40.0, ((tree[0L] as Map<*, *>)[20L] as Map<*, *>)["c"])
+    }
 }

@@ -451,4 +451,30 @@ class FakeHubAgentTest {
         assertEquals(WindowEnd.SERVED, agent.runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200)).end, "a later window works")
         agent.start(); try { await(what = "start() works too") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } } } finally { agent.stop() }
     }
+
+    /** Regression: the port 0 of an ephemeral SSH listener was sent to the hub as the agent's SSH port. */
+    @Test fun registrationReportsTheBoundSshPortNotZero() {
+        hub.script = { HubScript().apply { needSysInfo = true; dataRequests = 0 } }
+        val config = AgentConfig(hubUrl = hub.url, token = hub.token, hubPublicKeys = hub.authorizedKey, dataDir = dataDir, pingIntervalMs = 0,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"))
+        val agent = BeszelAgent(config, FakeStatsProvider())
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            val fp = side.awaitMessage { it[0L] == 1L }!![2L].asMap()!!
+            val bound = agent.status.ssh!!.port
+            assertTrue(bound > 0)
+            assertEquals(bound.toString(), fp[2L])
+        } finally { agent.stop() }
+    }
+
+    /** Regression: a configured User-Agent was added next to ours instead of replacing it. */
+    @Test fun configuredUserAgentReplacesTheDefault() {
+        val agent = BeszelAgent(cfg(headers = listOf("User-Agent" to "MyApp/1.0", "X-Extra" to "1")), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connect") { hub.upgradeRequests.firstOrNull() }
+            assertEquals(listOf("MyApp/1.0"), hub.upgradeRequests.first().headers.values("User-Agent"))
+        } finally { agent.stop() }
+    }
 }
