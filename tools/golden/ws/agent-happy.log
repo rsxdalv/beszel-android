@@ -1,0 +1,7 @@
+2026/12/09 03:15:48 INFO Data directory path=/home/user/beszel-tools/data/cap-agent-happy
+2026/12/09 03:15:48 INFO Detected disk name=vda device=vda mount=/ io=vda root=true
+2026/12/09 03:15:48 INFO Detected network interface name=eth0 sent=16336981 recv=1351667074
+2026/12/09 03:15:48 INFO WebSocket connected host=127.0.0.1:8099
+2026/12/09 03:15:49 WARN Connection closed err="connection closed, code=1000, reason="
+2026/12/09 03:15:49 WARN Disconnected from hub
+2026/12/09 03:15:49 INFO Shutting down cause="terminated signal received"

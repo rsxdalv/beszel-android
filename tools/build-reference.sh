@@ -21,6 +21,12 @@ fi
 export CGO_ENABLED=0 GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 go build -trimpath -ldflags "-w -s" -o "$BESZEL_TOOLS_DIR/bin/beszel-hub"   ./internal/cmd/hub
 go build -trimpath -ldflags "-w -s" -o "$BESZEL_TOOLS_DIR/bin/beszel-agent" ./internal/cmd/agent
+# wire-capture helper (built inside the beszel module so it can import its internal packages)
+if [ -d "$TOOLS_SH_DIR/wirecap" ]; then
+  mkdir -p internal/cmd/wirecap
+  cp "$TOOLS_SH_DIR"/wirecap/*.go internal/cmd/wirecap/
+  go build -trimpath -o "$BESZEL_TOOLS_DIR/bin/wirecap" ./internal/cmd/wirecap
+fi
 ls -l "$BESZEL_TOOLS_DIR"/bin
 "$BESZEL_TOOLS_DIR/bin/beszel-agent" -v || true
 "$BESZEL_TOOLS_DIR/bin/beszel-hub" --version || true

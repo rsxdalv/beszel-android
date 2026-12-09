@@ -1,0 +1,72 @@
+{
+  "stats": {
+    "cpu(0)": 69.41,
+    "m_GB_deprecated(2)": 15.71,
+    "mu_GB_deprecated(3)": 2.34,
+    "mp(4)": 14.91,
+    "mb_GB_deprecated(5)": 4.32,
+    "d_disk_total_GiB(9)": 251.97,
+    "du_disk_used_GiB(10)": 12.26,
+    "dp_disk_pct(11)": 17.84,
+    "la_load_avg[1,5,15](28)": [
+      0.67,
+      0.92,
+      0.78
+    ],
+    "ni_net_ifaces{name:[up/s,down/s,total_up,total_down]}(31)": {
+      "eth0": [
+        0,
+        0,
+        10524565,
+        1347332220
+      ]
+    },
+    "cpub[user,sys,iowait,steal,idle,irq,softirq,nice](33)": [
+      62.83,
+      3.45,
+      0.0,
+      1.48,
+      30.59,
+      0.0,
+      1.64,
+      0.0
+    ],
+    "cpus_per_core_pct(bytes)(34)": "hex:3d4b4a45",
+    "mem_bytes[total,used,buffcache,zfsarc](41)": [
+      16868745216,
+      2515546112,
+      4638695424,
+      0
+    ]
+  },
+  "info": {
+    "t_threads(3)": 4,
+    "u_uptime_s(5)": 1111,
+    "cpu(6)": 69.41,
+    "mp(7)": 14.91,
+    "dp(8)": 17.84,
+    "b_deprecated(9)": 0.0,
+    "v_agent_version(10)": "0.21.2",
+    "bb_bandwidth_bytes(18)": 0,
+    "la(19)": [
+      0.67,
+      0.92,
+      0.78
+    ],
+    "ct_connection_type(1=ssh,2=ws)(20)": 1
+  },
+  "containers": null,
+  "details": {
+    "hostname(0)": "vm",
+    "kernel(1)": "6.18.44-fc-v1401",
+    "cores(2)": 4,
+    "threads(3)": 4,
+    "cpu_model(4)": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "os(0=linux,1=darwin,2=windows,3=freebsd)(5)": 0,
+    "os_name(6)": "Ubuntu 24.04.5 LTS",
+    "arch(7)": "x86_64",
+    "memory_total_bytes(9)": 16868745216,
+    "sockets(12)": 1
+  },
+  "monitors": {}
+}
