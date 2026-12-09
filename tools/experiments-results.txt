@@ -1,0 +1,99 @@
+== sleepy: connect for 8s, disconnect, stay away 80s (Status alert min=1), reconnect ==
+  t=  0.00s  status=up
+  t= 13.05s  status=down
+  t= 72.99s  alert Status triggered=true
+  t= 85.02s  agent reconnects
+  t= 85.12s  status=up
+  t= 85.12s  alert Status triggered=false (resolved)
+  t= 98.15s  status=down
+  agent connected        at t=-0.02s (hub-poll clock)
+  agent session-timeout  at t=7.98s (hub-poll clock)
+  agent connected        at t=85.11s (hub-poll clock)
+  agent session-timeout  at t=93.11s (hub-poll clock)
+  systems=1 system_stats_records=2 alerts_history=1
+== replace: two agents, same token+fingerprint, simultaneously ==
+  systems: [('dup', 'up')]
+  agent A exited: 0  agent B exited: None
+  agent A last lines: ['  0.020 hub->agent GetZfsData {"id": 4, "payload": "{}"}', '  0.020 agent->hub response   {"id": 4}', '  3.022 hub        socket-ended {"code": 1000, "reason": ""}']
+== fingerprint: same universal token, DIFFERENT fingerprint ==
+  systems after 2 distinct fingerprints: [('fpB', 'up', '127.0.0.1', '45876'), ('fpA', 'down', '127.0.0.1', '45876')]
+  fingerprints rows: [('7xbi7iw98hkednj', 'dac50a1f...', 'bbbbbbbb...'), ('cpp6z8pr12w85qe', 'dac50a1f...', 'aaaaaaaa...')]
+== per-system token, wrong fingerprint after first bind ==
+  after first connect: up cccccccc...
+  wrong-fingerprint agent output: ['0.000 agent      connecting {"url": "ws://127.0.0.1:8191/api/beszel/agent-connect"}', '  0.018 agent      connected  {"status": 101}', '  0.018 hub->agent CheckFingerprint {"id": 1, "payload": "{0: b\'\\\\xf6\\\\xeb\\\\xab\\\\xb5e\\\\xfaQ3\\\\xa2\\\\x10\\\\xdeQQb'
+  persys status: down
+== handshake rejection codes ==
+  no X-Token / X-Beszel                    -> HTTP 400 b''
+  X-Token only                             -> HTTP 400 b''
+  X-Beszel only                            -> HTTP 400 b''
+  unknown token                            -> HTTP 401 b'Invalid token'
+  token > 64 chars                         -> HTTP 400 b''
+  valid universal token, bad version       -> HTTP 401 b'Invalid agent version'
+  valid universal token, good version (101 expected) -> HTTP 101 b''
+== universal token lifecycle ==
+  registered: up
+  universal token disabled. Reconnect SAME fingerprint:
+   -> up
+  NEW fingerprint with disabled token:
+   -> ['0.000 agent      connecting {"url": "ws://127.0.0.1:8191/api/beszel/agent-connect"}', '  0.023 agent      connected  {"status": 101}', '  0.023 hub->agent CheckFingerprint {"id": 1, "payload": "{0: b\'\\\\xd9\\\\xc8j\\\\x16A\\\\xf7\\\\xa9l\\\\xcbT\\\\xa8\\\\xa1o\\'] systems: ['lifeA']
+== payload tolerance (each variant uses its own system) ==
+  minimal    status=up info={"u": 1, "cpu": 12.5, "mp": 37.5, "dp": 40, "v": "0.21.2", "bb": 0, "la": [0, 0, 0]} stats_records=1
+  ints       status=up info={"t": 8, "u": 12345, "cpu": 12, "mp": 37, "dp": 40, "v": "0.21.2", "bb": 3000, "la": [0.1, 0.2, 0.3], "ct": 2, "bat": [80, 4]} stats_records=1
+  nodetails  status=up info={"t": 8, "u": 12345, "cpu": 12.5, "mp": 37.5, "dp": 40, "v": "0.21.2", "bb": 3000, "la": [0.1, 0.2, 0.3], "ct": 2, "bat": [80, 4]} stats_records=1
+  badutf8    status=down info={"u": 0, "cpu": 0, "mp": 0, "dp": 0, "v": "", "bb": 0, "la": [0, 0, 0]} stats_records=0
+  canonical  status=up info={"t": 8, "u": 12345, "cpu": 12.5, "mp": 37.5, "dp": 40, "v": "0.21.2", "bb": 3000, "la": [0.1, 0.2, 0.3], "ct": 2, "bat": [80, 4]} stats_records=1
+  hub log tail:
+2026/12/09 11:09:35 Server started at http://127.0.0.1:8191
+> Dashboard: http://127.0.0.1:8191/_/
+> REST API:  http://127.0.0.1:8191/api/
+
+== paused system: agent connects while system is paused ==
+  t=  0.00  -- agent window 1 (4s)
+  t=  0.11  status=up
+  t=  9.19  status=down
+  t= 11.14  -- PATCH status=paused
+  t= 11.25  status=paused
+  t= 13.15  -- agent window 2 (12s) while paused
+  t= 25.29  -- agent window 2 ended
+      agent:   0.000 agent      connecting {"url": "ws://127.0.0.1:8191/api/beszel/agent-connect"}
+      agent:   0.017 agent      connected  {"status": 101}
+      agent:   0.018 hub->agent CheckFingerprint {"id": 1, "payload": "{0: b'Z\\xde\\x1e\\x17\\x89\\xb7\\xee\\xd3\\x9b\\x1d\\x18h\\r\
+      agent:   0.018 agent->hub response   {"id": 1}
+      agent:   0.019 hub->agent SyncNetworkMonitors {"id": 2, "payload": "{0: 0, 1: {0: '', 1: '', 2: '', 4: 0}}"}
+      agent:   0.019 agent->hub response   {"id": 2}
+      agent:  12.028 agent      session-timeout {"secs": 12.0}
+  t= 33.29  -- PATCH status=pending (resume)
+  t= 33.39  status=pending
+  t= 36.30  -- agent window 3 (4s) after resume
+  t= 36.44  status=up
+  t= 45.42  status=down
+== hub restart with registered systems ==
+  before restart: down
+  t=  0.06  status=down
+  t= 25.00  -- permanent universal token survived restart? reconnect with the same token
+  t= 25.18  status=up
+   agent: ['  0.000 agent      connecting {"url": "ws://127.0.0.1:8191/api/beszel/agent-connect"}', '  0.019 agent      connected  {"status": 101}', '  0.021 hub->agent CheckFingerprint {"id": 1, "payload": "{0: b\'S+!\\\\xdb/O\\\\\\\\\\\\x01\\\\xf0v\\\\xb1\\\\xf33', '  0.021 agent->hub response   {
+  t= 33.13  status=down
+  systems: 1
+== cadence: one 215s connection, list every hub request with its offset ==
+  t=   0.00s  CheckFingerprint     id=1
+  t=   0.00s  SyncNetworkMonitors  id=2
+  t=   0.00s  GetData              id=3
+  t=   0.01s  GetZfsData           id=4
+  t=   0.01s  GetSmartData         id=5
+  t=  56.08s  GetData              id=6  (+56.08s since previous GetData)
+  t= 116.08s  GetData              id=7  (+60.00s since previous GetData)
+  t= 176.08s  GetData              id=8  (+60.00s since previous GetData)
+  system_stats rows written: 4
+== GetData answered with AgentResponse key 7 (raw CBOR embedded) ==
+  systems: [('dk7', 'up')]
+  info: {'t': 8, 'u': 12345, 'cpu': 12.5, 'mp': 37.5, 'dp': 40, 'v': '0.21.2', 'bb': 3000, 'la': [0.1, 0.2, 0.3], 'ct': 2, 'bat': [80, 4]}
+  system_stats rows: 1
+== quick reconnect: window 1 (3s), gap 2s, window 2 (3s), same fingerprint ==
+  t=  0.00  -- window 1
+  t=  0.11  status=up
+  t=  3.12  -- window 1 closed; sleeping 2s
+  t=  5.12  -- window 2
+  t=  8.26  -- window 2 closed
+  t= 13.33  status=down
+  system_stats rows: 2  systems: 1

@@ -1,0 +1,92 @@
+{
+  "hub(client)": {
+    "banner": "SSH-2.0-beszel_0.21.2",
+    "kexinit": {
+      "kex_algorithms": [
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ext-info-c",
+        "kex-strict-c-v00@openssh.com"
+      ],
+      "server_host_key_algorithms": [
+        "rsa-sha2-256-cert-v01@openssh.com",
+        "rsa-sha2-512-cert-v01@openssh.com",
+        "ssh-rsa-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+        "ssh-ed25519-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "rsa-sha2-256",
+        "rsa-sha2-512",
+        "ssh-rsa",
+        "ssh-ed25519",
+        "ssh-mldsa-44-cert-v01@golang.org",
+        "ssh-mldsa-65-cert-v01@golang.org",
+        "ssh-mldsa-87-cert-v01@golang.org",
+        "ssh-mldsa-44",
+        "ssh-mldsa-65",
+        "ssh-mldsa-87"
+      ],
+      "encryption_c2s": [
+        "chacha20-poly1305@openssh.com"
+      ],
+      "encryption_s2c": [
+        "chacha20-poly1305@openssh.com"
+      ],
+      "mac_c2s": [
+        "hmac-sha2-256-etm@openssh.com"
+      ],
+      "mac_s2c": [
+        "hmac-sha2-256-etm@openssh.com"
+      ],
+      "compression_c2s": [
+        "none"
+      ],
+      "compression_s2c": [
+        "none"
+      ],
+      "languages_c2s": [],
+      "languages_s2c": [],
+      "first_kex_packet_follows": false
+    }
+  },
+  "agent(server)": {
+    "banner": "SSH-2.0-beszel_0.21.2",
+    "kexinit": {
+      "kex_algorithms": [
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "kex-strict-s-v00@openssh.com"
+      ],
+      "server_host_key_algorithms": [
+        "rsa-sha2-256",
+        "rsa-sha2-512",
+        "ssh-rsa"
+      ],
+      "encryption_c2s": [
+        "chacha20-poly1305@openssh.com"
+      ],
+      "encryption_s2c": [
+        "chacha20-poly1305@openssh.com"
+      ],
+      "mac_c2s": [
+        "hmac-sha2-256-etm@openssh.com"
+      ],
+      "mac_s2c": [
+        "hmac-sha2-256-etm@openssh.com"
+      ],
+      "compression_c2s": [
+        "none"
+      ],
+      "compression_s2c": [
+        "none"
+      ],
+      "languages_c2s": [],
+      "languages_s2c": [],
+      "first_kex_packet_follows": false
+    }
+  }
+}

@@ -1,0 +1,598 @@
+{
+ "_doc": "Golden vectors captured from the REAL beszel v0.21.2 agent/hub. See docs/PROTOCOL.md and docs/HARNESS.md.",
+ "test_hub_key": {
+  "private_pem_file": "test_hub_ed25519",
+  "public_authorized_keys": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIOpqAPV0djqCraQLEfY3809iJ631qY15IC7CkTj4NsX",
+  "note": "deterministic throwaway key: ed25519 seed = SHA-256(\"beszel-android-test-hub-key-v1\")"
+ },
+ "ws": {
+  "token": "golden-token-0001",
+  "upgrade_request": {
+   "uri": "/api/beszel/agent-connect",
+   "method": "GET",
+   "headers_note": "User-Agent alternates between a Windows and a macOS Chrome string; X-Token/X-Beszel are the only ones the hub reads",
+   "headers": {
+    "Connection": [
+     "Upgrade"
+    ],
+    "Sec-Websocket-Key": [
+     "LjLF1u1tBevVfUD2fDa4iQ=="
+    ],
+    "Sec-Websocket-Version": [
+     "13"
+    ],
+    "Upgrade": [
+     "websocket"
+    ],
+    "User-Agent": [
+     "Mozilla/5.0 (Windows NT 11.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ],
+    "X-Beszel": [
+     "0.21.2"
+    ],
+    "X-Token": [
+     "golden-token-0001"
+    ]
+   }
+  },
+  "signature": {
+   "algorithm": "ed25519 (SSH signature blob = raw 64-byte RFC8032 signature)",
+   "message_utf8": "golden-token-0001",
+   "signature_hex": "623153e6a8769cd0bdfc72357d42d92f10b27ee266ec3f1a20e8d9fea25ffd451b02d3066ba6a166b4afb85bfd8c777efbb8f2c34e95b4ce17a17740efb5d40e",
+   "verify_with": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIOpqAPV0djqCraQLEfY3809iJ631qY15IC7CkTj4NsX"
+  },
+  "checkfingerprint-req": {
+   "file": "ws/req-fingerprint.cbor",
+   "hex": "a3000101a2005840623153e6a8769cd0bdfc72357d42d92f10b27ee266ec3f1a20e8d9fea25ffd451b02d3066ba6a166b4afb85bfd8c777efbb8f2c34e95b4ce17a17740efb5d40e01f50201",
+   "diag": "{0: 1, 1: {0: h'623153e6a8769cd0bdfc72357d42d92f10b27ee266ec3f1a20e8d9fea25ffd451b02d3066ba6a166b4afb85bfd8c777efbb8f2c34e95b4ce17a17740efb5d40e', 1: true}, 2: 1}"
+  },
+  "checkfingerprint-resp": {
+   "file": "ws/resp-fingerprint.cbor",
+   "hex": "a2000102a40078306133623063383430313566303433646636343266316239663362636337626437316265666232383431633066663664640162766d02653435383736036c676f6c64656e2d6167656e74",
+   "diag": "{0: 1, 2: {0: \"a3b0c84015f043df642f1b9f3bcc7bd71befb2841c0ff6dd\", 1: \"vm\", 2: \"45876\", 3: \"golden-agent\"}}"
+  },
+  "getdata-details-req": {
+   "file": "ws/req-getdata-details.cbor",
+   "hex": "a3000001a20019ea6001f50202",
+   "diag": "{0: 0, 1: {0: 60000, 1: true}, 2: 2}"
+  },
+  "getdata-details-resp": {
+   "file": "ws/resp-getdata-details.cbor",
+   "hex": "a2000201a500ad00fb4040aa3d70a3d70a02fb402f6b851eb851ec03fb3ffd47ae147ae14804fb4027428f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8181fa164657468308400001a00f948551a5090cd82182188fb4040aa3d70a3d70afb0000000000000000fb0000000000000000fb0000000000000000fb4050aae147ae147bfb0000000000000000fb0000000000000000fb0000000000000000182244006400001829841b00000003ed74a0001a74edc0001b000000012f44e0000001aa03040519076706fb4040aa3d70a3d70a07fb4027428f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8140202f604aa0062766d0170362e31382e34342d66632d763134303102040304047824496e74656c2852292058656f6e2852292050726f636573736f72204020322e313047487a050006725562756e74752032342e30342e35204c545307667838365f3634091b00000003ed74a0000c0106a0",
+   "diag": "{0: 2, 1: {0: {0: 33.33, 2: 15.71, 3: 1.83, 4: 11.63, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.43, 0.96, 0.96], 31: {\"eth0\": [0, 0, 16336981, 1351667074]}, 33: [33.33, 0.0, 0.0, 0.0, 66.67, 0.0, 0.0, 0.0], 34: h'00640000', 41: [16868745216, 1961738240, 5088010240, 0]}, 1: {3: 4, 5: 1895, 6: 33.33, 7: 11.63, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.43, 0.96, 0.96], 20: 2}, 2: null, 4: {0: \"vm\", 1: \"6.18.44-fc-v1401\", 2: 4, 3: 4, 4: \"Intel(R) Xeon(R) Processor @ 2.10GHz\", 5: 0, 6: \"Ubuntu 24.04.5 LTS\", 7: \"x86_64\", 9: 16868745216, 12: 1}, 6: {}}}"
+  },
+  "getdata-nodetails-req": {
+   "file": "ws/req-getdata-nodetails.cbor",
+   "hex": "a3000001a20019ea6001f40203",
+   "diag": "{0: 0, 1: {0: 60000, 1: false}, 2: 3}"
+  },
+  "getdata-nodetails-resp": {
+   "file": "ws/resp-getdata-nodetails.cbor",
+   "hex": "a2000301a400ad00fb4040aa3d70a3d70a02fb402f6b851eb851ec03fb3ffd47ae147ae14804fb4027428f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8181fa164657468308400001a00f948551a5090cd82182188fb4040aa3d70a3d70afb0000000000000000fb0000000000000000fb0000000000000000fb4050aae147ae147bfb0000000000000000fb0000000000000000fb0000000000000000182244006400001829841b00000003ed74a0001a74edc0001b000000012f44e0000001aa03040519076706fb4040aa3d70a3d70a07fb4027428f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8140202f606a0",
+   "diag": "{0: 3, 1: {0: {0: 33.33, 2: 15.71, 3: 1.83, 4: 11.63, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.43, 0.96, 0.96], 31: {\"eth0\": [0, 0, 16336981, 1351667074]}, 33: [33.33, 0.0, 0.0, 0.0, 66.67, 0.0, 0.0, 0.0], 34: h'00640000', 41: [16868745216, 1961738240, 5088010240, 0]}, 1: {3: 4, 5: 1895, 6: 33.33, 7: 11.63, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.43, 0.96, 0.96], 20: 2}, 2: null, 6: {}}}"
+  },
+  "getdata-cache1000-req": {
+   "file": "ws/req-getdata-realtime1s.cbor",
+   "hex": "a3000001a2001903e801f50204",
+   "diag": "{0: 0, 1: {0: 1000, 1: true}, 2: 4}"
+  },
+  "getdata-cache1000-resp": {
+   "file": "ws/resp-getdata-realtime1s.cbor",
+   "hex": "a2000401a400ad00fb000000000000000002fb402f6b851eb851ec03fb3ffd47ae147ae14804fb4027428f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8181fa164657468308400001a00f948971a5090cdf5182188fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000182244000000001829841b00000003ed74a0001a74edc0001b000000012f44e0000001aa03040519076706fb000000000000000007fb4027428f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8140202f606a0",
+   "diag": "{0: 4, 1: {0: {0: 0.0, 2: 15.71, 3: 1.83, 4: 11.63, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.43, 0.96, 0.96], 31: {\"eth0\": [0, 0, 16337047, 1351667189]}, 33: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 34: h'00000000', 41: [16868745216, 1961738240, 5088010240, 0]}, 1: {3: 4, 5: 1895, 6: 0.0, 7: 11.63, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.43, 0.96, 0.96], 20: 2}, 2: null, 6: {}}}"
+  },
+  "getdata-nodata-req": {
+   "file": "ws/req-getdata-nodata.cbor",
+   "hex": "a200000205",
+   "diag": "{0: 0, 2: 5}"
+  },
+  "getdata-nodata-resp": {
+   "file": "ws/resp-getdata-nodata.cbor",
+   "hex": "a2000501a400ad00fb405900000000000002fb402f6b851eb851ec03fb3ffd47ae147ae14804fb4027428f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8181fa164657468308400001a00f948971a5090cdf5182188fb0000000000000000fb4059000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000fb0000000000000000182244006400001829841b00000003ed74a0001a74edc0001b000000012f44e0000001aa03040519076706fb405900000000000007fb4027428f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fdb851eb851eb85fb3feeb851eb851eb8fb3feeb851eb851eb8140202f606a0",
+   "diag": "{0: 5, 1: {0: {0: 100.0, 2: 15.71, 3: 1.83, 4: 11.63, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.43, 0.96, 0.96], 31: {\"eth0\": [0, 0, 16337047, 1351667189]}, 33: [0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 34: h'00640000', 41: [16868745216, 1961738240, 5088010240, 0]}, 1: {3: 4, 5: 1895, 6: 100.0, 7: 11.63, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.43, 0.96, 0.96], 20: 2}, 2: null, 6: {}}}"
+  },
+  "unsupported_actions_observed": [
+   {
+    "label": "act-GetContainerLogs",
+    "result": "agent never answered within 4s"
+   },
+   {
+    "label": "act-GetContainerInfo",
+    "result": "agent never answered within 4s"
+   },
+   {
+    "label": "act-GetSystemdInfo",
+    "result": "agent never answered within 4s"
+   },
+   {
+    "label": "act-GetSystemdLogs",
+    "result": "agent never answered within 4s"
+   },
+   {
+    "label": "act-unknown99",
+    "result": "agent never answered within 4s"
+   }
+  ],
+  "actions_answered_by_real_agent": {
+   "act-GetSmartData": {
+    "hex": "a2000805a0",
+    "diag": "{0: 8, 5: {}}"
+   },
+   "act-GetZfsData": {
+    "hex": "a2000a07a268636f6d706c657465f570636f6d706c6574654261636b656e647382637a6673656274726673",
+    "diag": "{0: 10, 7: {\"complete\": true, \"completeBackends\": [\"zfs\", \"btrfs\"]}}"
+   },
+   "act-SyncNetworkMonitors": {
+    "hex": "a2000b07a100a408000a000b000c00",
+    "diag": "{0: 11, 7: {0: {8: 0, 10: 0, 11: 0, 12: 0}}}"
+   },
+   "act-GetPackageUpdates": {
+    "hex": "a2000c07a40063617074011a6b18c7f602f503f6",
+    "diag": "{0: 12, 7: {0: \"apt\", 1: 1796786166, 2: true, 3: null}}"
+   }
+  },
+  "negative_badsig": {
+   "description": "hub sends a CheckFingerprint whose signature is corrupted",
+   "agent_answers": [],
+   "agent_log": [
+    "ERROR Error handling message err=\"invalid signature - check KEY value\"",
+    "ERROR Error handling message err=\"hub not verified\""
+   ]
+  },
+  "negative_noverify": {
+   "description": "hub sends GetData before any CheckFingerprint",
+   "agent_answers": [],
+   "agent_log": [
+    "ERROR Error handling message err=\"hub not verified\""
+   ]
+  }
+ },
+ "ssh": {
+  "getdata-details": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdin_hex": "a2000001a20019ea6001f5",
+   "stdin_diag": "{0: 0, 1: {0: 60000, 1: true}}",
+   "stdout_kind": "cbor",
+   "stdout_len": 447,
+   "stdout_hex": "a101a500ad00fb40519ccccccccccd02fb402f6b851eb851ec03fb40055c28f5c28f5c04fb4031028f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14181fa164657468308400001a00fb575b1a50926e28182188fb404fd1eb851eb852fb4004cccccccccccdfb0000000000000000fb4000e147ae147ae1fb403d8ccccccccccdfb0000000000000000fb4000e147ae147ae1fb000000000000000018224445453f501829841b00000003ed74a0001aaafd50001b000000012f4e30000001aa03040519079006fb40519ccccccccccd07fb4031028f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14140102f604aa0062766d0170362e31382e34342d66632d763134303102040304047824496e74656c2852292058656f6e2852292050726f636573736f72204020322e313047487a050006725562756e74752032342e30342e35204c545307667838365f3634091b00000003ed74a0000c0106a0",
+   "stdout_diag": "{1: {0: {0: 70.45, 2: 15.71, 3: 2.67, 4: 17.01, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.62, 0.92, 0.94], 31: {\"eth0\": [0, 0, 16471899, 1351773736]}, 33: [63.64, 2.6, 0.0, 2.11, 29.55, 0.0, 2.11, 0.0], 34: h'45453f50', 41: [16868745216, 2868727808, 5088620544, 0]}, 1: {3: 4, 5: 1936, 6: 70.45, 7: 17.01, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.62, 0.92, 0.94], 20: 1}, 2: null, 4: {0: \"vm\", 1: \"6.18.44-fc-v1401\", 2: 4, 3: 4, 4: \"Intel(R) Xeon(R) Processor @ 2.10GHz\", 5: 0, 6: \"Ubuntu 24.04.5 LTS\", 7: \"x86_64\", 9: 16868745216, 12: 1}, 6: {}}}"
+  },
+  "getdata-nodetails": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdin_hex": "a2000001a20019ea6001f4",
+   "stdin_diag": "{0: 0, 1: {0: 60000, 1: false}}",
+   "stdout_kind": "cbor",
+   "stdout_len": 338,
+   "stdout_hex": "a101a400ad00fb40519ccccccccccd02fb402f6b851eb851ec03fb40055c28f5c28f5c04fb4031028f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14181fa164657468308400001a00fb575b1a50926e28182188fb404fd1eb851eb852fb4004cccccccccccdfb0000000000000000fb4000e147ae147ae1fb403d8ccccccccccdfb0000000000000000fb4000e147ae147ae1fb000000000000000018224445453f501829841b00000003ed74a0001aaafd50001b000000012f4e30000001aa03040519079006fb40519ccccccccccd07fb4031028f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14140102f606a0",
+   "stdout_diag": "{1: {0: {0: 70.45, 2: 15.71, 3: 2.67, 4: 17.01, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.62, 0.92, 0.94], 31: {\"eth0\": [0, 0, 16471899, 1351773736]}, 33: [63.64, 2.6, 0.0, 2.11, 29.55, 0.0, 2.11, 0.0], 34: h'45453f50', 41: [16868745216, 2868727808, 5088620544, 0]}, 1: {3: 4, 5: 1936, 6: 70.45, 7: 17.01, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.62, 0.92, 0.94], 20: 1}, 2: null, 6: {}}}"
+  },
+  "legacy-cbor": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.12.0",
+   "stdout_kind": "cbor",
+   "stdout_len": 336,
+   "stdout_hex": "a400ad00fb40519ccccccccccd02fb402f6b851eb851ec03fb40055c28f5c28f5c04fb4031028f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14181fa164657468308400001a00fb575b1a50926e28182188fb404fd1eb851eb852fb4004cccccccccccdfb0000000000000000fb4000e147ae147ae1fb403d8ccccccccccdfb0000000000000000fb4000e147ae147ae1fb000000000000000018224445453f501829841b00000003ed74a0001aaafd50001b000000012f4e30000001aa03040519079006fb40519ccccccccccd07fb4031028f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14140102f606a0",
+   "stdout_diag": "{0: {0: 70.45, 2: 15.71, 3: 2.67, 4: 17.01, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.62, 0.92, 0.94], 31: {\"eth0\": [0, 0, 16471899, 1351773736]}, 33: [63.64, 2.6, 0.0, 2.11, 29.55, 0.0, 2.11, 0.0], 34: h'45453f50', 41: [16868745216, 2868727808, 5088620544, 0]}, 1: {3: 4, 5: 1936, 6: 70.45, 7: 17.01, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.62, 0.92, 0.94], 20: 1}, 2: null, 6: {}}"
+  },
+  "legacy-json": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.11.0",
+   "stdout_kind": "json",
+   "stdout_len": 418,
+   "stdout_hex": "7b227374617473223a7b22637075223a37302e34352c226d223a31352e37312c226d75223a322e36372c226d70223a31372e30312c226d62223a342e37342c2264223a3235312e39372c226475223a31322e342c226470223a31382e30342c226c61223a5b302e36322c302e39322c302e39345d2c226e69223a7b2265746830223a5b302c302c31363437313839392c313335313737333733365d7d2c2263707562223a5b36332e36342c322e362c302c322e31312c32392e35352c302c322e31312c305d2c2263707573223a5b36392c36392c36332c38305d2c226d656d223a5b31363836383734353231362c323836383732373830382c353038383632303534342c305d7d2c22696e666f223a7b2274223a342c2275223a313933362c22637075223a37302e34352c226d70223a31372e30312c226470223a31382e30342c2276223a22302e32312e32222c226262223a302c226c61223a5b302e36322c302e39322c302e39345d2c226374223a317d2c22636f6e7461696e6572223a6e756c6c2c2244657461696c73223a6e756c6c2c224d6f6e69746f7273223a7b7d7d0a",
+   "stdout_diag": "{\"stats\":{\"cpu\":70.45,\"m\":15.71,\"mu\":2.67,\"mp\":17.01,\"mb\":4.74,\"d\":251.97,\"du\":12.4,\"dp\":18.04,\"la\":[0.62,0.92,0.94],\"ni\":{\"eth0\":[0,0,16471899,1351773736]},\"cpub\":[63.64,2.6,0,2.11,29.55,0,2.11,0],\"cpus\":[69,69,63,80],\"mem\":[16868745216,2868727808,5088620544,0]},\"info\":{\"t\":4,\"u\":1936,\"cpu\":70.45,\"mp\":17.01,\"dp\":18.04,\"v\":\"0.21.2\",\"bb\":0,\"la\":[0.62,0.92,0.94],\"ct\":1},\"container\":null,\"Details\":null,\"Monitors\":{}}\n"
+  },
+  "nostdin-0.21": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdout_kind": "cbor",
+   "stdout_len": 336,
+   "stdout_hex": "a400ad00fb40519ccccccccccd02fb402f6b851eb851ec03fb40055c28f5c28f5c04fb4031028f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14181fa164657468308400001a00fb575b1a50926e28182188fb404fd1eb851eb852fb4004cccccccccccdfb0000000000000000fb4000e147ae147ae1fb403d8ccccccccccdfb0000000000000000fb4000e147ae147ae1fb000000000000000018224445453f501829841b00000003ed74a0001aaafd50001b000000012f4e30000001aa03040519079006fb40519ccccccccccd07fb4031028f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14140102f606a0",
+   "stdout_diag": "{0: {0: 70.45, 2: 15.71, 3: 2.67, 4: 17.01, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.62, 0.92, 0.94], 31: {\"eth0\": [0, 0, 16471899, 1351773736]}, 33: [63.64, 2.6, 0.0, 2.11, 29.55, 0.0, 2.11, 0.0], 34: h'45453f50', 41: [16868745216, 2868727808, 5088620544, 0]}, 1: {3: 4, 5: 1936, 6: 70.45, 7: 17.01, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.62, 0.92, 0.94], 20: 1}, 2: null, 6: {}}"
+  },
+  "checkfingerprint": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdin_hex": "a2000101a20019ea6001f5",
+   "stdin_diag": "{0: 1, 1: {0: 60000, 1: true}}",
+   "stdout_kind": "cbor",
+   "stdout_len": 21,
+   "stdout_hex": "a10372756e737570706f7274656420616374696f6e",
+   "stdout_diag": "{3: \"unsupported action\"}"
+  },
+  "unknown-action": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdin_hex": "a200186301a20019ea6001f5",
+   "stdin_diag": "{0: 99, 1: {0: 60000, 1: true}}",
+   "stdout_kind": "cbor",
+   "stdout_len": 21,
+   "stdout_hex": "a10372756e6b6e6f776e20616374696f6e3a203939",
+   "stdout_diag": "{3: \"unknown action: 99\"}"
+  },
+  "garbage": {
+   "server_banner": "SSH-2.0-beszel_0.21.2",
+   "client_banner": "SSH-2.0-beszel_0.21.2",
+   "stdin_hex": "ff00ff00",
+   "stdin_diag": "<diag error: cbor: unexpected \"break\" code>",
+   "stdout_kind": "cbor",
+   "stdout_len": 336,
+   "stdout_hex": "a400ad00fb40519ccccccccccd02fb402f6b851eb851ec03fb40055c28f5c28f5c04fb4031028f5c28f5c305fb4012f5c28f5c28f609fb406f7f0a3d70a3d70afb4028cccccccccccd0bfb40320a3d70a3d70a181c83fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14181fa164657468308400001a00fb575b1a50926e28182188fb404fd1eb851eb852fb4004cccccccccccdfb0000000000000000fb4000e147ae147ae1fb403d8ccccccccccdfb0000000000000000fb4000e147ae147ae1fb000000000000000018224445453f501829841b00000003ed74a0001aaafd50001b000000012f4e30000001aa03040519079006fb40519ccccccccccd07fb4031028f5c28f5c308fb40320a3d70a3d70a09fb00000000000000000a66302e32312e3212001383fb3fe3d70a3d70a3d7fb3fed70a3d70a3d71fb3fee147ae147ae14140102f606a0",
+   "stdout_diag": "{0: {0: 70.45, 2: 15.71, 3: 2.67, 4: 17.01, 5: 4.74, 9: 251.97, 10: 12.4, 11: 18.04, 28: [0.62, 0.92, 0.94], 31: {\"eth0\": [0, 0, 16471899, 1351773736]}, 33: [63.64, 2.6, 0.0, 2.11, 29.55, 0.0, 2.11, 0.0], 34: h'45453f50', 41: [16868745216, 2868727808, 5088620544, 0]}, 1: {3: 4, 5: 1936, 6: 70.45, 7: 17.01, 8: 18.04, 9: 0.0, 10: \"0.21.2\", 18: 0, 19: [0.62, 0.92, 0.94], 20: 1}, 2: null, 6: {}}"
+  },
+  "kexinit": {
+   "hub(client)": {
+    "banner": "SSH-2.0-beszel_0.21.2",
+    "kexinit": {
+     "kex_algorithms": [
+      "curve25519-sha256",
+      "curve25519-sha256@libssh.org",
+      "ext-info-c",
+      "kex-strict-c-v00@openssh.com"
+     ],
+     "server_host_key_algorithms": [
+      "rsa-sha2-256-cert-v01@openssh.com",
+      "rsa-sha2-512-cert-v01@openssh.com",
+      "ssh-rsa-cert-v01@openssh.com",
+      "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+      "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+      "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+      "ssh-ed25519-cert-v01@openssh.com",
+      "ecdsa-sha2-nistp256",
+      "ecdsa-sha2-nistp384",
+      "ecdsa-sha2-nistp521",
+      "rsa-sha2-256",
+      "rsa-sha2-512",
+      "ssh-rsa",
+      "ssh-ed25519",
+      "ssh-mldsa-44-cert-v01@golang.org",
+      "ssh-mldsa-65-cert-v01@golang.org",
+      "ssh-mldsa-87-cert-v01@golang.org",
+      "ssh-mldsa-44",
+      "ssh-mldsa-65",
+      "ssh-mldsa-87"
+     ],
+     "encryption_c2s": [
+      "chacha20-poly1305@openssh.com"
+     ],
+     "encryption_s2c": [
+      "chacha20-poly1305@openssh.com"
+     ],
+     "mac_c2s": [
+      "hmac-sha2-256-etm@openssh.com"
+     ],
+     "mac_s2c": [
+      "hmac-sha2-256-etm@openssh.com"
+     ],
+     "compression_c2s": [
+      "none"
+     ],
+     "compression_s2c": [
+      "none"
+     ],
+     "languages_c2s": [],
+     "languages_s2c": [],
+     "first_kex_packet_follows": false
+    }
+   },
+   "agent(server)": {
+    "banner": "SSH-2.0-beszel_0.21.2",
+    "kexinit": {
+     "kex_algorithms": [
+      "curve25519-sha256",
+      "curve25519-sha256@libssh.org",
+      "kex-strict-s-v00@openssh.com"
+     ],
+     "server_host_key_algorithms": [
+      "rsa-sha2-256",
+      "rsa-sha2-512",
+      "ssh-rsa"
+     ],
+     "encryption_c2s": [
+      "chacha20-poly1305@openssh.com"
+     ],
+     "encryption_s2c": [
+      "chacha20-poly1305@openssh.com"
+     ],
+     "mac_c2s": [
+      "hmac-sha2-256-etm@openssh.com"
+     ],
+     "mac_s2c": [
+      "hmac-sha2-256-etm@openssh.com"
+     ],
+     "compression_c2s": [
+      "none"
+     ],
+     "compression_s2c": [
+      "none"
+     ],
+     "languages_c2s": [],
+     "languages_s2c": [],
+     "first_kex_packet_follows": false
+    }
+   }
+  },
+  "real_hub_requests_seen_by_stub_agent": [
+   {
+    "t_ms": 11082,
+    "kind": "ssh-auth",
+    "user": "u",
+    "client_version": "SSH-2.0-beszel_0.21.2",
+    "keytype": "ssh-ed25519",
+    "accepted": true
+   },
+   {
+    "t_ms": 11083,
+    "kind": "ssh-conn",
+    "user": "u",
+    "client_version": "SSH-2.0-beszel_0.21.2"
+   },
+   {
+    "t_ms": 11083,
+    "kind": "ssh-channel-request",
+    "type": "shell",
+    "wantReply": true
+   },
+   {
+    "t_ms": 11084,
+    "kind": "cbor",
+    "hex": "a2000001a20019ea6001f5",
+    "diag": "{0: 0, 1: {0: 60000, 1: true}}"
+   },
+   {
+    "t_ms": 11085,
+    "kind": "ssh-channel-request",
+    "type": "shell",
+    "wantReply": true
+   },
+   {
+    "t_ms": 11085,
+    "kind": "cbor",
+    "hex": "a2000701a2000001a40060016002600400",
+    "diag": "{0: 7, 1: {0: 0, 1: {0: \"\", 1: \"\", 2: \"\", 4: 0}}}"
+   },
+   {
+    "t_ms": 11088,
+    "kind": "ssh-channel-request",
+    "type": "shell",
+    "wantReply": true
+   },
+   {
+    "t_ms": 11088,
+    "kind": "ssh-channel-request",
+    "type": "shell",
+    "wantReply": true
+   },
+   {
+    "t_ms": 11088,
+    "kind": "cbor",
+    "hex": "a2000601a0",
+    "diag": "{0: 6, 1: {}}"
+   },
+   {
+    "t_ms": 11088,
+    "kind": "cbor",
+    "hex": "a10004",
+    "diag": "{0: 4}"
+   }
+  ]
+ },
+ "realhub": {
+  "universal": {
+   "token": "b7e0b0fe-d15a-4c5f-819b-ac5f43105cca",
+   "requests_in_order": [
+    {
+     "t_s": 0.02,
+     "action": "CheckFingerprint",
+     "hex": "a3000101a2005840948f7a339ad4ce5f13e3081e12f3505f74115d66a679c39cde4ee0077d7cdb9c5544f726e7afb13f6035dff1255f05fd148c2f7d1ededf538fbf59351ba33f0801f50201",
+     "decoded": {
+      "0": 1,
+      "1": {
+       "0": "hex:948f7a339ad4ce5f13e3081e12f3505f74115d66a679c39cde4ee0077d7cdb9c5544f726e7afb13f6035dff1255f05fd148c2f7d1ededf538fbf59351ba33f08",
+       "1": true
+      },
+      "2": 1
+     }
+    },
+    {
+     "t_s": 0.022,
+     "action": "GetData",
+     "hex": "a3000001a20019ea6001f50202",
+     "decoded": {
+      "0": 0,
+      "1": {
+       "0": 60000,
+       "1": true
+      },
+      "2": 2
+     }
+    },
+    {
+     "t_s": 0.023,
+     "action": "SyncNetworkMonitors",
+     "hex": "a3000701a2000001a400600160026004000203",
+     "decoded": {
+      "0": 7,
+      "1": {
+       "0": 0,
+       "1": {
+        "0": "",
+        "1": "",
+        "2": "",
+        "4": 0
+       }
+      },
+      "2": 3
+     }
+    },
+    {
+     "t_s": 0.024,
+     "action": "GetZfsData",
+     "hex": "a3000601a00204",
+     "decoded": {
+      "0": 6,
+      "1": {},
+      "2": 4
+     }
+    },
+    {
+     "t_s": 0.024,
+     "action": "GetSmartData",
+     "hex": "a200040205",
+     "decoded": {
+      "0": 4,
+      "2": 5
+     }
+    }
+   ]
+  },
+  "persystem": {
+   "token": "golden-persystem-token-1",
+   "requests_in_order": [
+    {
+     "t_s": 0.027,
+     "action": "CheckFingerprint",
+     "hex": "a3000101a200584044eaa124ae44919b50657b659761045137390236e61129f66242501e613d7e44da5553895958f6debde77de60f744ddf212854c04efda7b7885e0b6405adf30401f40201",
+     "decoded": {
+      "0": 1,
+      "1": {
+       "0": "hex:44eaa124ae44919b50657b659761045137390236e61129f66242501e613d7e44da5553895958f6debde77de60f744ddf212854c04efda7b7885e0b6405adf304",
+       "1": false
+      },
+      "2": 1
+     }
+    },
+    {
+     "t_s": 0.029,
+     "action": "GetData",
+     "hex": "a3000001a20019ea6001f50202",
+     "decoded": {
+      "0": 0,
+      "1": {
+       "0": 60000,
+       "1": true
+      },
+      "2": 2
+     }
+    },
+    {
+     "t_s": 0.03,
+     "action": "SyncNetworkMonitors",
+     "hex": "a3000701a2000001a400600160026004000203",
+     "decoded": {
+      "0": 7,
+      "1": {
+       "0": 0,
+       "1": {
+        "0": "",
+        "1": "",
+        "2": "",
+        "4": 0
+       }
+      },
+      "2": 3
+     }
+    },
+    {
+     "t_s": 0.033,
+     "action": "GetZfsData",
+     "hex": "a3000601a00204",
+     "decoded": {
+      "0": 6,
+      "1": {},
+      "2": 4
+     }
+    },
+    {
+     "t_s": 0.033,
+     "action": "GetSmartData",
+     "hex": "a200040205",
+     "decoded": {
+      "0": 4,
+      "2": 5
+     }
+    }
+   ]
+  },
+  "hub_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPwqxS43HVLt3qv/SpMQ4Ue535jgJYuVRzEETow0wnc7",
+  "note": "Requests recorded by tools/pyagent from a REAL hub. The hub key above belongs to the throwaway local hub that produced them; verify the fingerprint signature (key 0 of CheckFingerprint data) over the token's UTF-8 bytes with it."
+ },
+ "combined_data_with_details": {
+  "file": "combined-data-with-details.cbor",
+  "hex": "a500ad00fb40515a3d70a3d70a02fb402f6b851eb851ec03fb4002b851eb851eb804fb402dd1eb851eb85205fb401147ae147ae14809fb406f7f0a3d70a3d70afb4028851eb851eb850bfb4031d70a3d70a3d7181c83fb3fe570a3d70a3d71fb3fed70a3d70a3d71fb3fe8f5c28f5c28f6181fa164657468308400001a00a097951a504ea87c182188fb404f6a3d70a3d70afb400b99999999999afb0000000000000000fb3ff7ae147ae147aefb403e970a3d70a3d7fb0000000000000000fb3ffa3d70a3d70a3dfb00000000000000001822443d4b4a451829841b00000003ed74a0001a95f030001b00000001147ce0000001aa03040519045706fb40515a3d70a3d70a07fb402dd1eb851eb85208fb4031d70a3d70a3d709fb00000000000000000a66302e32312e3212001383fb3fe570a3d70a3d71fb3fed70a3d70a3d71fb3fe8f5c28f5c28f6140102f604aa0062766d0170362e31382e34342d66632d763134303102040304047824496e74656c2852292058656f6e2852292050726f636573736f72204020322e313047487a050006725562756e74752032342e30342e35204c545307667838365f3634091b00000003ed74a0000c0106a0",
+  "named": {
+   "stats": {
+    "cpu(0)": 69.41,
+    "m_GB_deprecated(2)": 15.71,
+    "mu_GB_deprecated(3)": 2.34,
+    "mp(4)": 14.91,
+    "mb_GB_deprecated(5)": 4.32,
+    "d_disk_total_GiB(9)": 251.97,
+    "du_disk_used_GiB(10)": 12.26,
+    "dp_disk_pct(11)": 17.84,
+    "la_load_avg[1,5,15](28)": [
+     0.67,
+     0.92,
+     0.78
+    ],
+    "ni_net_ifaces{name:[up/s,down/s,total_up,total_down]}(31)": {
+     "eth0": [
+      0,
+      0,
+      10524565,
+      1347332220
+     ]
+    },
+    "cpub[user,sys,iowait,steal,idle,irq,softirq,nice](33)": [
+     62.83,
+     3.45,
+     0.0,
+     1.48,
+     30.59,
+     0.0,
+     1.64,
+     0.0
+    ],
+    "cpus_per_core_pct(bytes)(34)": "hex:3d4b4a45",
+    "mem_bytes[total,used,buffcache,zfsarc](41)": [
+     16868745216,
+     2515546112,
+     4638695424,
+     0
+    ]
+   },
+   "info": {
+    "t_threads(3)": 4,
+    "u_uptime_s(5)": 1111,
+    "cpu(6)": 69.41,
+    "mp(7)": 14.91,
+    "dp(8)": 17.84,
+    "b_deprecated(9)": 0.0,
+    "v_agent_version(10)": "0.21.2",
+    "bb_bandwidth_bytes(18)": 0,
+    "la(19)": [
+     0.67,
+     0.92,
+     0.78
+    ],
+    "ct_connection_type(1=ssh,2=ws)(20)": 1
+   },
+   "containers": null,
+   "details": {
+    "hostname(0)": "vm",
+    "kernel(1)": "6.18.44-fc-v1401",
+    "cores(2)": 4,
+    "threads(3)": 4,
+    "cpu_model(4)": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "os(0=linux,1=darwin,2=windows,3=freebsd)(5)": 0,
+    "os_name(6)": "Ubuntu 24.04.5 LTS",
+    "arch(7)": "x86_64",
+    "memory_total_bytes(9)": 16868745216,
+    "sockets(12)": 1
+   },
+   "monitors": {}
+  }
+ }
+}
