@@ -13,6 +13,10 @@ android {
         versionName = "0.1.0"
     }
     buildTypes { release { isMinifyEnabled = false } }
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -34,6 +38,14 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation("androidx.appcompat:appcompat:1.7.0")
+    // --- app layer (chapter D) ---
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.work:work-runtime:2.9.1")
+    testImplementation("androidx.work:work-testing:2.9.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0") // fake hub for service/worker tests
+    testImplementation("com.google.crypto.tink:tink-android:1.24.0") // ed25519 signing in the fake hub (same version as :core)
+    testImplementation("com.google.code.gson:gson:2.13.2")          // real-hub REST JSON in the gated end-to-end tests
+    // --- end app layer ---
     testImplementation("junit:junit:4.13.2")
     // --- collectors ---
     testImplementation("org.robolectric:robolectric:4.16.1")

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beszel hubs are very often plain http:// on a LAN/VPN address that cannot be enumerated here, so cleartext
+     is permitted; the settings screen warns when the URL is not https. TLS uses the system trust store. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
