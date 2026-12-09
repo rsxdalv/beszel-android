@@ -300,10 +300,10 @@ internal class SshServerConnection(
                         bool(true); string(algo); string(blob)
                     }
                     if (sigAlgo == HubPublicKey.ALGO && key.verify(raw, signed)) {
-                        send(MSG_USERAUTH_SUCCESS)
-                        authenticated = true
+                        authenticated = true // counted before the client can observe the success
                         socket.soTimeout = idleTimeoutMs.toInt()
                         onAuthenticated()
+                        send(MSG_USERAUTH_SUCCESS)
                         return
                     }
                 }
