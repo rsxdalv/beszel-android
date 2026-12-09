@@ -39,9 +39,13 @@ jobs:
       - name: Install Android SDK packages
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
+          # sdkmanager is not on PATH on GitHub-hosted runners; it lives in the preinstalled SDK.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools" >&2; exit 1; }
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
           # shellcheck disable=SC2086
-          sdkmanager --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
 
       # Hermetic suite: unit tests, Robolectric tests, Android API-26 check, lint, debug APK.
       # The tests that need a real Beszel hub are skipped here (BESZEL_HUB_URL is not set) - see docs/VERIFICATION.md.
@@ -109,9 +113,13 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
+          # sdkmanager is not on PATH on GitHub-hosted runners; it lives in the preinstalled SDK.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools" >&2; exit 1; }
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
           # shellcheck disable=SC2086
-          sdkmanager --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
 
       - name: Write keystore
         if: steps.gate.outputs.run == 'true'
