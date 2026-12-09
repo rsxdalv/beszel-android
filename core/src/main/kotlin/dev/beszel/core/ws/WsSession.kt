@@ -67,9 +67,11 @@ internal class WsSession(
     private val fingerprint: String,
     private val client: OkHttpClient,
     private val host: SessionHost,
+    /** The SSH port reported to the hub on registration (the port actually bound, not 0); null = not listening. */
+    private val sshPort: () -> Int? = { null },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val log = config.logger
+    private val log = config.safeLogger
     private val done = CountDownLatch(1)
     private val finished = AtomicBoolean(false)
     @Volatile private var ws: WebSocket? = null
@@ -88,14 +90,15 @@ internal class WsSession(
         val url = config.webSocketUrl ?: throw IllegalStateException("no hubUrl")
         val rb = Request.Builder().url(url)
             .header("User-Agent", config.userAgent)
-            .header("X-Token", config.token)
+            .header("X-Token", config.authToken)
             .header("X-Beszel", config.agentVersion)
         for ((k, v) in config.hubHeaders) {
             if (k.equals("X-Token", true) || k.equals("X-Beszel", true)) {
                 log.log(AgentLogger.Level.WARN, "ignoring reserved HUB_HEADERS entry $k", null)
                 continue
             }
-            rb.addHeader(k, v)
+            // A configured User-Agent replaces ours; any other repeated name is sent as an additional header.
+            if (k.equals("User-Agent", true)) rb.header(k, v) else rb.addHeader(k, v)
         }
         ws = client.newWebSocket(rb.build(), Listener())
     }
@@ -122,7 +125,7 @@ internal class WsSession(
 
     private fun finish(kind: SessionOutcome.Kind, message: String?) {
         if (!finished.compareAndSet(false, true)) return
-        outcome = SessionOutcome(kind, message, verified, nowMs() - startedAtMs)
+        outcome = SessionOutcome(kind, message?.let { config.scrub(it) }, verified, nowMs() - startedAtMs)
         workers.shutdownNow()
         host.onState(ConnectionState.DISCONNECTED)
         done.countDown()
@@ -154,7 +157,7 @@ internal class WsSession(
     @Volatile private var servedData = false
 
     private fun handleRequest(bytes: ByteArray) {
-        val req = try { HubRequest.parse(bytes) } catch (e: Exception) {
+        val req = try { HubRequest.parse(bytes, if (verified) CborReader.DEFAULT_MAX_ITEMS else MAX_ITEMS_BEFORE_VERIFICATION) } catch (e: Exception) {
             log.log(AgentLogger.Level.WARN, "unparseable hub request ignored: ${e.message}", null); return
         }
         if (req.action == Action.CHECK_FINGERPRINT) { handleChallenge(req); return }
@@ -171,7 +174,7 @@ internal class WsSession(
     private fun handleChallenge(req: HubRequest) {
         val m = req.data.asMap()
         val sig = m?.bytesAt(0)
-        if (sig == null || !verifier.verifyToken(config.token, sig)) {
+        if (sig == null || !verifier.verifyToken(config.authToken, sig)) {
             fail(SessionOutcome.Kind.AUTH_FAILED, "invalid hub signature - check the hub public key")
             return
         }
@@ -182,7 +185,7 @@ internal class WsSession(
             Reply.Fingerprint(
                 fingerprint,
                 hostname = core.deviceInfo().hostname,
-                port = (config.experimentalSshServer?.port ?: 45876).toString(),
+                port = (sshPort()?.takeIf { it > 0 } ?: 45876).toString(),
                 name = config.systemName,
             )
         } else Reply.Fingerprint(fingerprint)
@@ -202,6 +205,7 @@ internal class WsSession(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (tooLarge(bytes.size)) return
             val data = bytes.toByteArray()
             try {
                 workers.execute {
@@ -212,7 +216,19 @@ internal class WsSession(
             } catch (e: java.util.concurrent.RejectedExecutionException) { /* shutting down */ }
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) { /* the hub speaks binary CBOR only */ }
+        override fun onMessage(webSocket: WebSocket, text: String) { tooLarge(text.length) /* the hub speaks binary CBOR only */ }
+
+        /**
+         * A message is limited before anything decodes it. Note OkHttp 4 has no frame limit of its own and buffers a
+         * message before calling us, so this bounds what the agent does with it, not what a hostile peer can make
+         * OkHttp buffer (see docs/CORE_API.md).
+         */
+        private fun tooLarge(size: Int): Boolean {
+            val limit = if (verified) MAX_MESSAGE_BYTES else MAX_MESSAGE_BYTES_BEFORE_VERIFICATION
+            if (size <= limit) return false
+            fail(if (verified) SessionOutcome.Kind.LOST else SessionOutcome.Kind.CONNECT_FAILED, "hub sent a message of $size bytes (limit $limit)", 1009)
+            return true
+        }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
@@ -240,6 +256,7 @@ internal class WsSession(
                 hint != null -> finish(hint.first, hint.second)
                 code == 401 || code == 403 -> finish(SessionOutcome.Kind.AUTH_FAILED, "hub rejected the token (HTTP $code)")
                 code == 400 -> finish(SessionOutcome.Kind.AUTH_FAILED, "hub rejected the request (HTTP 400): bad token or headers")
+                code != null && code in 300..399 -> finish(SessionOutcome.Kind.CONNECT_FAILED, "hub answered with a redirect (HTTP $code); redirects are not followed so the token is never sent to another address - configure the final hub URL")
                 code != null -> finish(SessionOutcome.Kind.CONNECT_FAILED, "unexpected HTTP $code from hub (is the URL a Beszel hub?)")
                 else -> finish(
                     if (verified) SessionOutcome.Kind.LOST else SessionOutcome.Kind.CONNECT_FAILED,
@@ -249,5 +266,11 @@ internal class WsSession(
         }
     }
 
-    private companion object { val COUNTER = AtomicInteger() }
+    private companion object {
+        val COUNTER = AtomicInteger()
+        /** The challenge is ~100 bytes; nothing legitimate before verification comes close to this. */
+        const val MAX_MESSAGE_BYTES_BEFORE_VERIFICATION = 256 * 1024
+        const val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+        const val MAX_ITEMS_BEFORE_VERIFICATION = 1_000
+    }
 }

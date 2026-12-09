@@ -153,6 +153,16 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
         return nextType() == 52
     }
 
+    fun serviceRequest() { send(5) { string("ssh-userauth") }; check(readMessage()[0].toInt() == 6) }
+
+    /** One unsigned public key query; returns the reply message type (60 = PK_OK, 51 = FAILURE, -1 = hung up). */
+    fun probeKey(key: TestKey, user: String = "u"): Int {
+        return try {
+            send(50) { string(user); string("ssh-connection"); string("publickey"); bool(false); string("ssh-ed25519"); string(key.blob()) }
+            nextType()
+        } catch (e: IOException) { -1 }
+    }
+
     /** Opens a session channel; returns the server's channel id, or null if it refused. */
     fun openChannel(type: String = "session"): Long? {
         val mine = nextChannel++

@@ -27,6 +27,8 @@ open class HubScript {
     /** Reply to the upgrade request with this HTTP status instead of upgrading (e.g. 401). */
     open var rejectWithStatus: Int? = null
     open var sendChallenge = true
+    /** Send a binary message of this many bytes before anything else (hostile hub). */
+    open var oversizedFirstMessageBytes = 0
     /** The hub sets NeedSysInfo for universal-token registrations. */
     open var needSysInfo = false
     /** Sign the challenge with a different key (impersonating hub). */
@@ -48,7 +50,7 @@ open class HubScript {
  * A scripted stand-in for the Beszel hub's agent endpoint (MockWebServer), speaking the real request framing:
  * HubRequest {0: action, 1: data, 2: id}; the challenge is the ed25519 signature of the token with the hub key.
  */
-class FakeHub(val token: String = "test-token-123") : AutoCloseable {
+class FakeHub(val token: String = "test-token-123", private val tls: javax.net.ssl.SSLSocketFactory? = null) : AutoCloseable {
     val keyPair: Ed25519Sign.KeyPair = Ed25519Sign.KeyPair.newKeyPair()
     val authorizedKey: String get() = authorizedKey(keyPair.publicKey)
     val server = MockWebServer()
@@ -56,16 +58,21 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
     val upgradeRequests = CopyOnWriteArrayList<RecordedRequest>()
     val connections = CopyOnWriteArrayList<HubSide>()
     @Volatile var script: (Int) -> HubScript = { HubScript() }
+    /** Sent as `Location` when a script rejects with a 3xx status. */
+    @Volatile var redirectTo: String? = null
     private val count = AtomicInteger()
 
     init {
+        if (tls != null) server.useHttps(tls, false)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val n = count.getAndIncrement()
                 connectTimes += System.nanoTime() / 1_000_000
                 upgradeRequests += request
                 val s = script(n)
-                s.rejectWithStatus?.let { return MockResponse().setResponseCode(it).setBody("rejected") }
+                s.rejectWithStatus?.let { code ->
+                    return MockResponse().setResponseCode(code).setBody("rejected").also { r -> redirectTo?.let { r.setHeader("Location", it) } }
+                }
                 val side = HubSide(this@FakeHub, s)
                 connections += side
                 return MockResponse().withWebSocketUpgrade(side)
@@ -74,7 +81,7 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
         server.start()
     }
 
-    val url: String get() = "http://${server.hostName}:${server.port}"
+    val url: String get() = "${if (tls != null) "https" else "http"}://${server.hostName}:${server.port}"
     val connectionCount: Int get() = count.get()
 
     override fun close() { try { server.shutdown() } catch (e: Exception) { } }
@@ -113,6 +120,7 @@ class HubSide(private val hub: FakeHub, private val s: HubScript) : WebSocketLis
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
         ws = webSocket
+        if (s.oversizedFirstMessageBytes > 0) webSocket.send(ByteArray(s.oversizedFirstMessageBytes).toByteString())
         if (s.requestDataBeforeVerification) {
             webSocket.send(FakeHub.hubRequest(Action.GET_DATA, nextId++, { mapHeader(2).uint(0).uint(60000).uint(1).bool(true) }).toByteString())
         }

@@ -70,4 +70,58 @@ class AgentConfigTest {
         // zero jitter = deterministic
         assertEquals(4_000, BackoffPolicy(1_000, 60_000, 2.0, 0.0).delayMs(2, rnd))
     }
+
+    // ---- secrets (reviewer findings) ----
+
+    @Test fun tokenIsTrimmedAndValidatedWithoutEchoingIt() {
+        val c = AgentConfig(hubUrl = "http://h", token = "  abc-123\n", hubPublicKeys = key)
+        assertEquals("abc-123", c.authToken)
+        for (bad in listOf("sec\u0001ret-token", "sec ret-token", "sécret-token")) {
+            val e = assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = "http://h", token = bad, hubPublicKeys = key) }
+            assertFalse(e.message!!.contains("ret-token"), "message must not echo the token: ${e.message}")
+        }
+    }
+
+    @Test fun hubHeadersAreValidatedWithoutEchoingValues() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            AgentConfig(hubUrl = "http://h", token = "tok", hubPublicKeys = key, hubHeaders = listOf("CF-Access-Client-Secret" to "top\nsecret-value"))
+        }
+        assertFalse(e.message!!.contains("secret-value") || e.message!!.contains("top"), e.message)
+        assertTrue(e.message!!.contains("CF-Access-Client-Secret"), "the (non secret) name helps the user")
+        val e2 = assertFailsWith<IllegalArgumentException> {
+            AgentConfig(hubUrl = "http://h", token = "tok", hubPublicKeys = key, hubHeaders = listOf("Bad Name" to "v"))
+        }
+        assertFalse(e2.message!!.contains("Bad Name"))
+    }
+
+    @Test fun toStringAndScrubNeverRevealTokenOrHeaderValues() {
+        val c = AgentConfig(hubUrl = "https://user:pw12345@hub", token = "super-secret-token", hubPublicKeys = key,
+            hubHeaders = listOf("CF-Access-Client-Secret" to "header-secret-value"))
+        val text = c.toString()
+        for (secret in listOf("super-secret-token", "header-secret-value", "pw12345")) assertFalse(text.contains(secret), text)
+        assertTrue(text.contains("CF-Access-Client-Secret"))
+        assertEquals("boom *** and ***", c.scrub("boom super-secret-token and header-secret-value"))
+    }
+
+    @Test fun malformedUrlMessageDoesNotEchoTheUrl() {
+        val e = assertFailsWith<IllegalArgumentException> { AgentConfig.buildWebSocketUrl("http://user:secret-pw@ho st/") }
+        assertFalse(e.message!!.contains("secret-pw"))
+    }
+
+    @Test fun isCleartextFlagsPlainHttpAndWs() {
+        fun c(url: String?) = AgentConfig(hubUrl = url, token = "tok", hubPublicKeys = key, experimentalSshServer = if (url == null) SshServerConfig() else null)
+        assertTrue(c("http://hub:8090").isCleartext)
+        assertTrue(c("ws://hub").isCleartext)
+        assertFalse(c("https://hub").isCleartext)
+        assertFalse(c("wss://hub").isCleartext)
+        assertFalse(c(null).isCleartext)
+    }
+
+    /** Regression: a bad PEM only blew up later inside runWindow(). */
+    @Test fun caCertificatesAreValidatedUpFront() {
+        val e = assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = "https://h", token = "tok", hubPublicKeys = key, caCertificatesPem = "not a certificate") }
+        assertTrue(e.message!!.contains("caCertificatesPem"))
+        val pem = javaClass.getResource("/tls/test-hub.pem")!!.readText()
+        AgentConfig(hubUrl = "https://h", token = "tok", hubPublicKeys = key, caCertificatesPem = pem)
+    }
 }

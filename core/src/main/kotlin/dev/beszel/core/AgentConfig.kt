@@ -2,7 +2,10 @@ package dev.beszel.core
 
 import dev.beszel.core.crypto.HubPublicKey
 import java.io.File
+import java.io.ByteArrayInputStream
 import java.net.URI
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
 
 /** Optional diagnostics sink (no android.util.Log in :core). Called from internal threads; must not block. */
 fun interface AgentLogger {
@@ -55,8 +58,12 @@ data class SshServerConfig(
     val bindAddress: String = "0.0.0.0",
     /** Connections without traffic for this long are closed (the Go agent uses 70 s). */
     val idleTimeoutMs: Long = 70_000,
-    /** Simultaneous connections; further ones are closed at once. A hub keeps a single one. */
+    /** Authenticated (hub) connections at once; a further one is disconnected after authenticating. A hub keeps a single one. */
     val maxConnections: Int = 4,
+    /** Peers still in the handshake/authentication at once; further ones are closed at once. Independent of [maxConnections]. */
+    val maxUnauthenticated: Int = 2,
+    /** Absolute time from accept to successful authentication (not per read), so slow-drip peers cannot hold a slot. */
+    val loginTimeoutMs: Long = 30_000,
 )
 
 /**
@@ -98,20 +105,62 @@ data class AgentConfig(
     /** `ws(s)://host/<base path>/api/beszel/agent-connect`, null if [hubUrl] is null. */
     val webSocketUrl: String? = hubUrl?.let { buildWebSocketUrl(it) }
 
+    /** The token as sent to the hub: [token] without surrounding whitespace (pasted tokens often carry a newline). */
+    val authToken: String = token.trim()
+
     init {
         if (hubUrl == null) {
             require(experimentalSshServer != null) { "either hubUrl (WebSocket) or experimentalSshServer must be configured" }
         } else {
-            require(token.isNotBlank()) { "token is required for WebSocket mode" }
-            require(token.length <= 64) { "token longer than 64 characters is rejected by the hub" }
+            // None of these messages may echo the token or a header value: they end up in logs and in the UI.
+            require(authToken.isNotEmpty()) { "token is required for WebSocket mode" }
+            require(authToken.length <= 64) { "token longer than 64 characters is rejected by the hub" }
+            require(authToken.all { it.code in 33..126 }) { "token contains characters that cannot be sent in an HTTP header (spaces, control or non-ASCII characters)" }
+        }
+        hubHeaders.forEachIndexed { i, (name, value) ->
+            require(name.isNotEmpty() && name.all { it.code in 33..126 && it != ':' }) { "hubHeaders entry ${i + 1}: invalid header name" }
+            require(value.all { it == '\t' || it.code in 32..126 }) { "hubHeaders entry ${i + 1} ('$name'): the value contains control or non-ASCII characters" }
         }
         require(isSupportedAgentVersion(agentVersion)) { "agentVersion must be semver >= 0.13.0, got '$agentVersion'" }
         require(connectTimeoutMs > 0 && pingIntervalMs >= 0 && verifyTimeoutMs > 0)
+        caCertificatesPem?.let { pem ->
+            val certs = try { CertificateFactory.getInstance("X.509").generateCertificates(ByteArrayInputStream(pem.toByteArray())) } catch (e: CertificateException) { emptyList() }
+            require(certs.isNotEmpty()) { "caCertificatesPem contains no valid PEM certificate (expected -----BEGIN CERTIFICATE----- blocks)" }
+        }
     }
+
+    /** True when the hub connection is not encrypted (`http://` / `ws://`): token and data cross the network in clear text. */
+    val isCleartext: Boolean = webSocketUrl?.startsWith("ws://") ?: false
+
+    /** Replaces the token and every header value in [text] with `***`; applied to everything that reaches logs, status and results. */
+    fun scrub(text: String?): String {
+        var out = text ?: return ""
+        for (secret in listOf(authToken, token) + hubHeaders.map { it.second }) {
+            if (secret.length >= MIN_SCRUBBED_LENGTH) out = out.replace(secret, "***")
+        }
+        return out
+    }
+
+    private fun scrubbed(t: Throwable): Throwable {
+        val message = t.message
+        val cleanMessage = scrub(message)
+        val cause = t.cause?.let { scrubbed(it) }
+        if (cleanMessage == message && cause === t.cause) return t
+        return RuntimeException("${t.javaClass.name}: $cleanMessage", cause).also { it.stackTrace = t.stackTrace }
+    }
+
+    /** [logger] with secrets removed from messages and exception messages. Internal code logs through this. */
+    internal val safeLogger: AgentLogger = AgentLogger { level, message, error -> logger.log(level, scrub(message), error?.let { scrubbed(it) }) }
+
+    /** Never prints the token or header values. */
+    override fun toString(): String =
+        "AgentConfig(hubUrl=${hubUrl?.replace(Regex("//[^/@]*@"), "//***@")}, token=<redacted>, hubHeaders=${hubHeaders.map { it.first }} (values redacted), " +
+            "agentVersion=$agentVersion, dataDir=$dataDir, systemName=$systemName, experimentalSshServer=$experimentalSshServer)"
 
     companion object {
         /** Beszel protocol version this library implements. */
         const val DEFAULT_AGENT_VERSION = "0.21.2"
+        private const val MIN_SCRUBBED_LENGTH = 4
         const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
         private val SEMVER = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$")
@@ -126,7 +175,7 @@ data class AgentConfig(
 
         /** Same transformation as the Go agent: https -> wss, http -> ws, path = join(base path, "api/beszel/agent-connect"). */
         fun buildWebSocketUrl(hubUrl: String): String {
-            val uri = try { URI(hubUrl.trim()) } catch (e: Exception) { throw IllegalArgumentException("invalid hubUrl: ${e.message}") }
+            val uri = try { URI(hubUrl.trim()) } catch (e: Exception) { throw IllegalArgumentException("invalid hubUrl (not a valid URI)") }
             val scheme = when (uri.scheme?.lowercase()) {
                 "https", "wss" -> "wss"
                 "http", "ws" -> "ws"

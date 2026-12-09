@@ -20,7 +20,7 @@ class AgentCore(
     private val nanoTime: () -> Long = System::nanoTime,
     private val onGetDataServed: () -> Unit = {},
 ) {
-    private val log = config.logger
+    private val log = config.safeLogger
     private val lock = Any()
     private val mapper = SnapshotMapper(config.agentVersion)
     private var info: DeviceInfo? = null
@@ -85,7 +85,7 @@ class AgentCore(
         }
     } catch (e: Exception) {
         log.log(AgentLogger.Level.WARN, "request action=${req.action} failed", e)
-        Reply.Error("agent error: ${e.message ?: e.javaClass.simpleName}".take(200))
+        Reply.Error(config.scrub("agent error: ${e.message ?: e.javaClass.simpleName}").take(200))
     }
 
     /**

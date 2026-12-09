@@ -114,27 +114,27 @@ internal inline fun CborWriter.buildMap(body: MapBuilder.() -> Unit): CborWriter
 }
 
 private fun CborWriter.longTuple(vararg v: Long) { arrayHeader(v.size); v.forEach { uint(it) } }
-private fun CborWriter.doubleTuple(v: DoubleArray) { arrayHeader(v.size); v.forEach { double(it) } }
+private fun CborWriter.doubleTuple(v: DoubleArray) { arrayHeader(v.size); v.forEach { finiteDouble(it) } }
 
 /** Go `utils.TwoDecimals` = `math.Round(v*100)/100` (half away from zero, unlike Java's Math.round). */
-fun round2(v: Double): Double = if (v < 0) -Math.floor(-v * 100.0 + 0.5) / 100.0 else Math.floor(v * 100.0 + 0.5) / 100.0
+fun round2(v: Double): Double = if (!v.isFinite()) 0.0 else if (v < 0) -Math.floor(-v * 100.0 + 0.5) / 100.0 else Math.floor(v * 100.0 + 0.5) / 100.0
 
 private fun CborWriter.battery(b: WireBattery) = bytes(byteArrayOf(b.percent.coerceIn(0, 255).toByte(), b.state.coerceIn(0, 255).toByte()))
 
 fun WireStats.encode(w: CborWriter) = w.buildMap {
-    cpu?.let { put(0) { double(it) } }
-    memGb?.let { put(2) { double(it) } }
-    memUsedGb?.let { put(3) { double(it) } }
-    memPct?.let { put(4) { double(it) } }
-    memBuffCacheGb?.let { put(5) { double(it) } }
-    if (swapGb != 0.0) put(7) { double(swapGb) }
-    if (swapUsedGb != 0.0) put(8) { double(swapUsedGb) }
-    diskTotalGb?.let { put(9) { double(it) } }
-    diskUsedGb?.let { put(10) { double(it) } }
-    diskPct?.let { put(11) { double(it) } }
+    cpu?.let { put(0) { finiteDouble(it) } }
+    memGb?.let { put(2) { finiteDouble(it) } }
+    memUsedGb?.let { put(3) { finiteDouble(it) } }
+    memPct?.let { put(4) { finiteDouble(it) } }
+    memBuffCacheGb?.let { put(5) { finiteDouble(it) } }
+    if (swapGb != 0.0) put(7) { finiteDouble(swapGb) }
+    if (swapUsedGb != 0.0) put(8) { finiteDouble(swapUsedGb) }
+    diskTotalGb?.let { put(9) { finiteDouble(it) } }
+    diskUsedGb?.let { put(10) { finiteDouble(it) } }
+    diskPct?.let { put(11) { finiteDouble(it) } }
     if (temperatures.isNotEmpty()) put(20) {
         mapHeader(temperatures.size)
-        temperatures.entries.sortedBy { it.key }.forEach { (k, v) -> text(k); double(v) }
+        temperatures.entries.sortedBy { it.key }.forEach { (k, v) -> text(k); finiteDouble(v) }
     }
     if (extraFs.isNotEmpty()) put(21) {
         mapHeader(extraFs.size)
@@ -159,8 +159,8 @@ fun WireStats.encode(w: CborWriter) = w.buildMap {
 }
 
 fun WireFsStats.encode(w: CborWriter) = w.buildMap {
-    put(0) { double(diskTotalGb) }
-    put(1) { double(diskUsedGb) }
+    put(0) { finiteDouble(diskTotalGb) }
+    put(1) { finiteDouble(diskUsedGb) }
     if (readBytesPerSec != 0L) put(6) { uint(readBytesPerSec) }
     if (writeBytesPerSec != 0L) put(7) { uint(writeBytesPerSec) }
     if (totalRead != 0L) put(9) { uint(totalRead) }
@@ -170,17 +170,17 @@ fun WireFsStats.encode(w: CborWriter) = w.buildMap {
 fun WireInfo.encode(w: CborWriter) = w.buildMap {
     if (threads != 0) put(3) { uint(threads.toLong()) }
     uptime?.let { put(5) { uint(it) } }
-    cpu?.let { put(6) { double(it) } }
-    memPct?.let { put(7) { double(it) } }
-    diskPct?.let { put(8) { double(it) } }
+    cpu?.let { put(6) { finiteDouble(it) } }
+    memPct?.let { put(7) { finiteDouble(it) } }
+    diskPct?.let { put(8) { finiteDouble(it) } }
     put(10) { text(agentVersion) }
-    if (dashboardTemp != 0.0) put(13) { double(dashboardTemp) }
+    if (dashboardTemp != 0.0) put(13) { finiteDouble(dashboardTemp) }
     bandwidthBytes?.let { put(18) { uint(it) } }
     loadAvg?.let { put(19) { doubleTuple(it) } }
     if (connectionType != 0) put(20) { uint(connectionType.toLong()) }
     if (extraFsPct.isNotEmpty()) put(21) {
         mapHeader(extraFsPct.size)
-        extraFsPct.entries.sortedBy { it.key }.forEach { (k, v) -> text(k); double(v) }
+        extraFsPct.entries.sortedBy { it.key }.forEach { (k, v) -> text(k); finiteDouble(v) }
     }
     if (!battery.isZero()) put(23) { battery(battery) }
     if (wifi.isNotEmpty()) put(26) {
@@ -189,7 +189,7 @@ fun WireInfo.encode(w: CborWriter) = w.buildMap {
             text(k)
             buildMap {
                 if (v.ssid.isNotEmpty()) put(0) { text(v.ssid) }
-                v.signalDbm?.let { put(1) { double(it) } }
+                v.signalDbm?.let { put(1) { finiteDouble(it) } }
             }
         }
     }

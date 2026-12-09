@@ -153,9 +153,9 @@ class SshServerTest {
 
     @Test fun onlyTheConfiguredHubKeyIsAccepted() {
         val (agent, port) = start()
-        assertFalse(client(port).authenticate(TestKey.generate()), "unknown key")
-        assertFalse(client(port).authenticate(hubKey, signWith = TestKey.generate()), "hub key presented but signed by someone else")
-        assertFalse(client(port).authenticate(hubKey, probe = false, signWith = TestKey.generate()))
+        client(port).use { assertFalse(it.authenticate(TestKey.generate()), "unknown key") }
+        client(port).use { assertFalse(it.authenticate(hubKey, signWith = TestKey.generate()), "hub key presented but signed by someone else") }
+        client(port).use { assertFalse(it.authenticate(hubKey, probe = false, signWith = TestKey.generate())) }
         assertEquals(0, agent.status.ssh?.activeConnections)
         assertEquals(0, agent.status.dataRequestsServed)
         assertTrue(client(port).authenticate(hubKey), "the hub key still works afterwards")
@@ -194,12 +194,85 @@ class SshServerTest {
 
     // ----------------------------------------------------------------------------------------- limits/lifecycle
 
-    @Test fun connectionLimitIsEnforced() {
+    @Test fun authenticatedConnectionLimitIsEnforced() {
         val (_, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", maxConnections = 1))
         val first = authed(port)
-        val second = TestSshClient("127.0.0.1", port).also { clients += it }
-        assertTrue(try { second.connect(); false } catch (e: java.io.IOException) { true }, "second connection is closed immediately")
-        assertEquals(0, first.runShell(request(Action.GET_DATA, ::getData)).exitStatus)
+        val second = client(port)
+        assertFalse(second.authenticate(hubKey), "a second hub connection is refused after authenticating")
+        assertEquals(0, first.runShell(request(Action.GET_DATA, ::getData)).exitStatus, "the first one is unaffected")
+    }
+
+    private fun rawSocket(port: Int) = java.net.Socket("127.0.0.1", port).also { it.soTimeout = 3_000 }
+
+    /** True if the peer closed the connection within [ms] (EOF or reset), false if it stayed open. */
+    private fun closedWithin(s: java.net.Socket, ms: Long): Boolean {
+        s.soTimeout = 100
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            try { if (s.getInputStream().read() < 0) return true } catch (e: java.net.SocketTimeoutException) { } catch (e: java.io.IOException) { return true }
+        }
+        return false
+    }
+
+    /** Regression: only a per-read timeout existed, so a peer dripping one byte per second held a slot forever. */
+    @Test fun slowDripPeerIsCutOffByTheAbsoluteLoginDeadline() {
+        val (_, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", loginTimeoutMs = 1_000))
+        rawSocket(port).use { s ->
+            val out = s.getOutputStream()
+            val t0 = System.currentTimeMillis()
+            out.write("SSH-2.0-drip".toByteArray())
+            var closedAt = -1L
+            while (System.currentTimeMillis() - t0 < 5_000 && closedAt < 0) {
+                try { out.write('x'.code); out.flush() } catch (e: java.io.IOException) { closedAt = System.currentTimeMillis() - t0; break }
+                if (closedWithin(s, 250)) closedAt = System.currentTimeMillis() - t0
+            }
+            assertTrue(closedAt in 0..3_000, "closed after $closedAt ms; the 1 s login deadline must not be extendable by dripping")
+        }
+    }
+
+    /** Regression: pre-auth peers shared the one connection budget with the hub. */
+    @Test fun unauthenticatedPeersHaveTheirOwnSmallBudget() {
+        val (agent, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", maxConnections = 1, maxUnauthenticated = 2))
+        val hub = authed(port)
+        val idle1 = rawSocket(port); val idle2 = rawSocket(port)
+        Thread.sleep(200) // let the server register both
+        rawSocket(port).use { third -> assertTrue(closedWithin(third, 2_000), "third pre-auth peer is turned away") }
+        assertEquals(0, hub.runShell(request(Action.GET_DATA, ::getData)).exitStatus, "authenticated hub session is not starved")
+        assertEquals(1, agent.status.ssh?.activeConnections)
+        idle1.close(); idle2.close()
+    }
+
+    /** Regression: PK_OK replies were not counted, so a peer could query keys forever. */
+    @Test fun keyQueriesCountTowardTheAuthenticationFailureCap() {
+        val (_, port) = start()
+        val c = client(port)
+        c.serviceRequest()
+        var hungUpAt = -1
+        for (i in 1..20) if (c.probeKey(hubKey) == -1) { hungUpAt = i; break }
+        assertTrue(hungUpAt in 1..10, "server hung up after $hungUpAt key queries")
+    }
+
+    /** Regression: any accept() IOException (EMFILE...) ended the accept loop for good; a constructor failure killed the thread. */
+    @Test fun acceptLoopSurvivesTransientErrorsAndBrokenSockets() {
+        val flaky = object : ServerSocket() {
+            @Volatile var failures = 2
+            @Volatile var poison = 1
+            override fun accept(): java.net.Socket {
+                if (failures > 0) { failures--; throw java.io.IOException("Too many open files") }
+                if (poison > 0) { poison--; return object : java.net.Socket() { override fun getInputStream(): java.io.InputStream = throw java.io.IOException("boom") } }
+                return super.accept()
+            }
+        }
+        val config = AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine(), dataDir = dataDir,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"))
+        val server = dev.beszel.core.ssh.SshAgentServer(config, config.experimentalSshServer!!, dev.beszel.core.proto.AgentCore(config, FakeStatsProvider(), onGetDataServed = {}),
+            object : dev.beszel.core.ssh.SshAgentServer.Host { override fun onStatus(s: SshStatus) {}; override fun onRequestServed(action: Int) {} }) { flaky }
+        server.start()
+        try {
+            val c = TestSshClient("127.0.0.1", server.boundPort).also { clients += it }.connect()
+            assertTrue(c.authenticate(hubKey))
+            assertEquals(0, c.runShell(request(Action.GET_DATA, ::getData)).exitStatus)
+        } finally { server.stop() }
     }
 
     @Test fun idleConnectionsAreClosed() {
@@ -251,5 +324,20 @@ class SshServerTest {
 
     @Test fun sshOnlyModeRequiresTheExperimentalFlag() {
         assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine()) }
+    }
+
+    /** Regression: a corrupt host key file was replaced silently; the file was created world-readable before chmod. */
+    @Test fun corruptHostKeyIsReplacedWithALogLineAndStaysOwnerOnly() {
+        val keyFile = File(dataDir, "ssh_host_key")
+        keyFile.writeBytes(ByteArray(5))
+        val logged = ArrayList<String>()
+        val config = AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine(), dataDir = dataDir,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"), logger = AgentLogger { _, m, _ -> logged += m })
+        val agent = BeszelAgent(config, FakeStatsProvider()); agents += agent
+        agent.start()
+        assertTrue(logged.any { it.contains("corrupt") }, logged.toString())
+        assertEquals(32L, keyFile.length())
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(keyFile.toPath())))
+        assertEquals(listOf("ssh_host_key"), dataDir.list()!!.filter { it.startsWith("ssh_host_key") }, "no temp file left behind")
     }
 }

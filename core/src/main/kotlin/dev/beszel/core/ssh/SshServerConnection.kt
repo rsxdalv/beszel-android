@@ -11,6 +11,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.Socket
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.locks.ReentrantLock
@@ -42,17 +46,31 @@ internal class SshHostKey private constructor(private val seed: ByteArray, val p
     companion object {
         const val FILE_NAME = "ssh_host_key"
 
-        fun loadOrCreate(dir: File?): SshHostKey {
+        fun loadOrCreate(dir: File?, log: AgentLogger = AgentLogger.NONE): SshHostKey {
             val file = dir?.let { File(it, FILE_NAME) }
             val existing = try { file?.takeIf { it.isFile }?.readBytes() } catch (e: IOException) { null }
             if (existing != null && existing.size == 32) return fromSeed(existing)
+            if (file != null && file.exists()) log.log(AgentLogger.Level.WARN, "ssh host key file is unreadable or corrupt (${existing?.size ?: "?"} bytes); generating a new one", null)
             val kp = Ed25519Sign.KeyPair.newKeyPair()
             val key = SshHostKey(kp.privateKey, kp.publicKey)
-            if (file != null) try {
-                file.parentFile?.mkdirs(); file.writeBytes(kp.privateKey)
-                file.setReadable(false, false); file.setReadable(true, true); file.setWritable(false, false); file.setWritable(true, true)
-            } catch (e: IOException) { /* an ephemeral key per start is fine, the hub does not check it */ }
+            if (file != null) try { writePrivate(file, kp.privateKey) } catch (e: IOException) {
+                log.log(AgentLogger.Level.WARN, "cannot persist the ssh host key, using an ephemeral one: ${e.message}", null) // the hub does not check it
+            }
             return key
+        }
+
+        /** Owner-only from the first byte: temp file created with 0600, then renamed over the target. */
+        private fun writePrivate(file: File, data: ByteArray) {
+            val dir = (file.absoluteFile.parentFile ?: throw IOException("no parent directory")).also { it.mkdirs() }.toPath()
+            val perms = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+            val tmp = try { Files.createTempFile(dir, FILE_NAME, ".tmp", perms) } catch (e: UnsupportedOperationException) {
+                Files.createTempFile(dir, FILE_NAME, ".tmp").also { t -> t.toFile().let { f -> f.setReadable(false, false); f.setReadable(true, true); f.setWritable(false, false); f.setWritable(true, true) } }
+            }
+            try {
+                Files.write(tmp, data)
+                try { Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+                catch (e: AtomicMoveNotSupportedException) { Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            } finally { Files.deleteIfExists(tmp) }
         }
 
         fun fromSeed(seed: ByteArray) = SshHostKey(seed, Ed25519Sign.KeyPair.newKeyPairFromSeed(seed).publicKey)
@@ -78,7 +96,8 @@ internal class SshServerConnection(
     private val log: AgentLogger,
     private val threadFactory: (String, Runnable) -> Thread,
     private val handler: (ShellSession) -> Unit,
-    private val onAuthenticated: () -> Unit,
+    /** Called once the hub key authenticated; returning false (too many connections) ends the connection. */
+    private val onAuthenticated: () -> Boolean,
 ) {
     private val input = BufferedInputStream(socket.getInputStream(), 8192)
     private val output = BufferedOutputStream(socket.getOutputStream(), 8192)
@@ -93,6 +112,8 @@ internal class SshServerConnection(
     private val channels = HashMap<Long, Channel>()
     private val handlerThreads = ArrayList<Thread>()
     private var nextChannel = 0L
+    /** Absolute deadline for handshake + authentication, counted from accept; a slow-drip peer cannot extend it. */
+    private val loginDeadlineNanos = System.nanoTime() + loginTimeoutMs * 1_000_000
     @Volatile var authenticated = false; private set
     @Volatile private var closed = false
 
@@ -119,10 +140,19 @@ internal class SshServerConnection(
 
     // ----------------------------------------------------------------------------------------------- packet layer
 
+    /** Before authentication every blocking read may only wait for what is left of the login deadline. */
+    private fun armReadTimeout() {
+        if (authenticated) return
+        val leftMs = (loginDeadlineNanos - System.nanoTime()) / 1_000_000
+        if (leftMs <= 0) throw java.net.SocketTimeoutException("login timeout")
+        socket.soTimeout = leftMs.toInt()
+    }
+
     private fun readFully(n: Int): ByteArray {
         val b = ByteArray(n)
         var off = 0
         while (off < n) {
+            armReadTimeout()
             val r = input.read(b, off, n - off)
             if (r < 0) throw IOException("connection closed by peer")
             off += r
@@ -133,6 +163,7 @@ internal class SshServerConnection(
     private fun readLine(): String {
         val sb = ByteArrayOutputStream()
         while (true) {
+            armReadTimeout()
             val c = input.read()
             if (c < 0) throw IOException("connection closed before identification string")
             if (c == '\n'.code) break
@@ -206,7 +237,6 @@ internal class SshServerConnection(
     // --------------------------------------------------------------------------------------- key exchange
 
     private fun handshake() {
-        socket.soTimeout = loginTimeoutMs.toInt()
         socket.tcpNoDelay = true
         output.write("$serverVersion\r\n".toByteArray(Charsets.US_ASCII)); output.flush()
         var line = readLine()
@@ -292,7 +322,11 @@ internal class SshServerConnection(
                 val hasSignature = r.bool(); val algo = r.text(); val blob = r.string()
                 val key = authorizedKeys.firstOrNull { it.sshBlob().contentEquals(blob) }
                 if (algo == HubPublicKey.ALGO && key != null) {
-                    if (!hasSignature) { send(MSG_USERAUTH_PK_OK) { string(algo); string(blob) }; continue }
+                    if (!hasSignature) {
+                        // a key query is not a success: it counts toward the cap, or a client could probe forever
+                        if (++failures > MAX_AUTH_FAILURES) disconnect(DISCONNECT_NO_MORE_AUTH_METHODS, "too many authentication attempts")
+                        send(MSG_USERAUTH_PK_OK) { string(algo); string(blob) }; continue
+                    }
                     val sig = SshWire.Reader(r.string())
                     val sigAlgo = sig.text(); val raw = sig.string()
                     val signed = SshWire.blob {
@@ -302,7 +336,7 @@ internal class SshServerConnection(
                     if (sigAlgo == HubPublicKey.ALGO && key.verify(raw, signed)) {
                         authenticated = true // counted before the client can observe the success
                         socket.soTimeout = idleTimeoutMs.toInt()
-                        onAuthenticated()
+                        if (!onAuthenticated()) { authenticated = false; disconnect(DISCONNECT_TOO_MANY_CONNECTIONS, "too many connections") }
                         send(MSG_USERAUTH_SUCCESS)
                         return
                     }
@@ -467,6 +501,6 @@ internal class SshServerConnection(
         private const val MSG_CHANNEL_REQUEST = 98; private const val MSG_CHANNEL_SUCCESS = 99; private const val MSG_CHANNEL_FAILURE = 100
 
         private const val DISCONNECT_PROTOCOL_ERROR = 2; private const val DISCONNECT_KEY_EXCHANGE_FAILED = 3
-        private const val DISCONNECT_SERVICE_NOT_AVAILABLE = 7; private const val DISCONNECT_NO_MORE_AUTH_METHODS = 14
+        private const val DISCONNECT_TOO_MANY_CONNECTIONS = 12; private const val DISCONNECT_SERVICE_NOT_AVAILABLE = 7; private const val DISCONNECT_NO_MORE_AUTH_METHODS = 14
     }
 }

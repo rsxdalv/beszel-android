@@ -3,6 +3,7 @@ package dev.beszel.core
 import dev.beszel.core.cbor.asMap
 import dev.beszel.core.testutil.FakeHub
 import dev.beszel.core.testutil.FakeStatsProvider
+import dev.beszel.core.ws.HttpClients
 import dev.beszel.core.testutil.FreezableProxy
 import dev.beszel.core.testutil.HubScript
 import org.junit.jupiter.api.AfterEach
@@ -220,6 +221,7 @@ class FakeHubAgentTest {
             agent.start()
             try {
                 await(what = "CONNECTED") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+                await(what = "first data request answered") { if (agent.status.dataRequestsServed >= 1) true else null } // else freezing could swallow it
                 proxy.frozen = true // wifi disappears: sockets stay open, nothing flows
                 await(timeoutMs = 5_000, what = "agent notices dead link") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
                 await(what = "error recorded") { agent.status.lastError }
@@ -227,7 +229,7 @@ class FakeHubAgentTest {
                 assertTrue(agent.status.connectAttempts >= 2)
                 proxy.dropAll(); proxy.frozen = false // network back
                 await(timeoutMs = 8_000, what = "reconnected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED && it.verifiedConnections >= 2 } }
-                await(what = "data served on the new connection") { if (agent.status.dataRequestsServed >= 2) true else null }
+                try { await(what = "data served on the new connection") { if (agent.status.dataRequestsServed >= 2) true else null } } catch (e: AssertionError) { throw AssertionError("${e.message}: ${agent.status}; connections=${hub.connectionCount}", e) }
             } finally { agent.stop() }
         }
     }
@@ -377,5 +379,102 @@ class FakeHubAgentTest {
         assertEquals(emptyList<String>(), nonDaemonOurs(), "agent and OkHttp threads must never keep a JVM alive")
         // OkHttp's own shared TaskRunner threads are daemon and expire by themselves; report for the record
         println("remaining OkHttp threads: " + Thread.getAllStackTraces().keys.filter { it.name.startsWith("OkHttp") }.map { "${it.name} daemon=${it.isDaemon}" })
+    }
+
+    /** Regression: nothing limited the size of what an unverified peer could make the agent decode. */
+    @Test fun oversizedMessageBeforeVerificationIsRejectedAtOnce() {
+        hub.script = { HubScript().apply { oversizedFirstMessageBytes = 2 * 1024 * 1024 } }
+        val t0 = System.nanoTime()
+        val r = BeszelAgent(cfg(verifyTimeout = 20_000), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+        assertTrue(r.error!!.contains("limit"), r.error)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 5_000, "must not wait for the 20 s verification timeout")
+        assertEquals(0, r.requestsServed)
+    }
+
+    /** Regression: nothing limited the size of what an unverified peer could make the agent decode. */
+    @Test fun oversizedMessageAfterVerificationIsAlsoRefused() {
+        hub.script = { HubScript().apply { dataRequests = 0; sendSideRequests = false } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(60_000, 60_000, 1.0, 0.0, 60_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+            hub.connections.first().sendRaw(ByteArray(5 * 1024 * 1024))
+            await(what = "dropped") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
+            assertTrue(agent.status.lastError!!.contains("limit"), agent.status.lastError)
+        } finally { agent.stop() }
+    }
+
+    /** Regression: OkHttp followed redirects and resent X-Token to the redirect target. */
+    @Test fun redirectsAreNotFollowedAndTheTokenNeverReachesTheTarget() {
+        FakeHub().use { target ->
+            hub.script = { HubScript().apply { rejectWithStatus = 302 } }
+            hub.redirectTo = "${target.url}/api/beszel/agent-connect"
+            val r = BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 5_000))
+            assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+            assertTrue(r.error!!.contains("redirect"), r.error)
+            assertEquals(1, hub.connectionCount)
+            assertEquals(0, target.connectionCount, "redirect target must not be contacted")
+            assertEquals(0, target.server.requestCount)
+        }
+    }
+
+    private fun tlsContext(): javax.net.ssl.SSLSocketFactory {
+        val ks = java.security.KeyStore.getInstance("PKCS12").apply { FakeHubAgentTest::class.java.getResourceAsStream("/tls/test-hub.p12")!!.use { load(it, "changeit".toCharArray()) } }
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance("PKIX") /* SunX509 cannot pick an RSA-PSS scheme for TLS 1.3 */.apply { init(ks, "changeit".toCharArray()) }
+        return javax.net.ssl.SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }.socketFactory
+    }
+
+    /** Covers the caCertificatesPem path (private CA hub over wss) which had no test. */
+    @Test fun privateCaHubIsTrustedOnlyWhenItsCertificateIsConfigured() {
+        FakeHub(tls = tlsContext()).use { tlsHub ->
+            val pem = javaClass.getResource("/tls/test-hub.pem")!!.readText()
+            fun config(ca: String?) = AgentConfig(hubUrl = tlsHub.url.replace("localhost", "127.0.0.1"), token = tlsHub.token, hubPublicKeys = tlsHub.authorizedKey,
+                dataDir = dataDir, connectTimeoutMs = 3_000, caCertificatesPem = ca)
+            assertFalse(config(pem).isCleartext)
+            val ok = BeszelAgent(config(pem), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200))
+            assertEquals(WindowEnd.SERVED, ok.end, ok.toString())
+            val untrusted = BeszelAgent(config(null), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000))
+            assertEquals(WindowEnd.CONNECT_FAILED, untrusted.end, untrusted.toString())
+            assertEquals(0, untrusted.requestsServed)
+        }
+    }
+
+    /** Regression: an exception while building the HTTP stack left windowActive = true, wedging the agent forever. */
+    @Test fun failureWhileSettingUpAWindowDoesNotWedgeTheAgent() {
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        agent.httpClientsFactory = { throw IllegalStateException("cannot build http stack") }
+        val failed = agent.runWindow(WindowOptions(maxDurationMs = 3_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, failed.end)
+        assertTrue(failed.error!!.contains("cannot build http stack"))
+        agent.httpClientsFactory = ::HttpClients
+        assertEquals(WindowEnd.SERVED, agent.runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200)).end, "a later window works")
+        agent.start(); try { await(what = "start() works too") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } } } finally { agent.stop() }
+    }
+
+    /** Regression: the port 0 of an ephemeral SSH listener was sent to the hub as the agent's SSH port. */
+    @Test fun registrationReportsTheBoundSshPortNotZero() {
+        hub.script = { HubScript().apply { needSysInfo = true; dataRequests = 0 } }
+        val config = AgentConfig(hubUrl = hub.url, token = hub.token, hubPublicKeys = hub.authorizedKey, dataDir = dataDir, pingIntervalMs = 0,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"))
+        val agent = BeszelAgent(config, FakeStatsProvider())
+        agent.start()
+        try {
+            val side = await(what = "conn") { hub.connections.firstOrNull() }
+            val fp = side.awaitMessage { it[0L] == 1L }!![2L].asMap()!!
+            val bound = agent.status.ssh!!.port
+            assertTrue(bound > 0)
+            assertEquals(bound.toString(), fp[2L])
+        } finally { agent.stop() }
+    }
+
+    /** Regression: a configured User-Agent was added next to ours instead of replacing it. */
+    @Test fun configuredUserAgentReplacesTheDefault() {
+        val agent = BeszelAgent(cfg(headers = listOf("User-Agent" to "MyApp/1.0", "X-Extra" to "1")), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connect") { hub.upgradeRequests.firstOrNull() }
+            assertEquals(listOf("MyApp/1.0"), hub.upgradeRequests.first().headers.values("User-Agent"))
+        } finally { agent.stop() }
     }
 }

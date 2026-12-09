@@ -49,6 +49,9 @@ class CborWriter {
         return this
     }
 
+    /** [double] for wire data: NaN/Infinity (a bad sensor reading) become 0, the hub would drop a record it cannot store. */
+    fun finiteDouble(v: Double): CborWriter = double(if (v.isFinite()) v else 0.0)
+
     fun bool(v: Boolean): CborWriter { out.write(if (v) 0xf5 else 0xf4); return this }
     fun nullValue(): CborWriter { out.write(0xf6); return this }
 
@@ -83,8 +86,12 @@ class CborWriter {
  * floats (16/32/64 bit) -> Double. Tags are skipped.
  */
 object CborReader {
-    fun decode(data: ByteArray): Any? {
-        val r = Reader(data)
+    /** Items (every scalar, array and map counts once) a decoded tree may contain unless the caller asks for less. */
+    const val DEFAULT_MAX_ITEMS = 100_000
+
+    /** Decodes one item; throws [CborException] if it holds more than [maxItems] items (a tiny frame can describe a huge tree). */
+    fun decode(data: ByteArray, maxItems: Int = DEFAULT_MAX_ITEMS): Any? {
+        val r = Reader(data, data.size, maxItems)
         val v = r.item(0)
         return v
     }
@@ -103,8 +110,9 @@ object CborReader {
     private object Break
     private class Truncated : CborException("truncated CBOR")
 
-    private class Reader(val d: ByteArray, val end: Int = d.size) {
+    private class Reader(val d: ByteArray, val end: Int = d.size, val maxItems: Int = DEFAULT_MAX_ITEMS) {
         var pos = 0
+        private var items = 0
         private val maxDepth = 64
 
         private fun u8(): Int { if (pos >= end) throw Truncated(); return d[pos++].toInt() and 0xff }
@@ -142,6 +150,7 @@ object CborReader {
 
         private fun itemOrBreak(depth: Int): Any? {
             if (depth > maxDepth) throw CborException("nesting too deep")
+            if (++items > maxItems) throw CborException("too many items")
             val ib = u8()
             val major = ib shr 5
             val info = ib and 0x1f

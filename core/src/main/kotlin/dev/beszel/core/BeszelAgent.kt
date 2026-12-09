@@ -34,12 +34,14 @@ class BeszelAgent(
     private val provider: StatsProvider,
     private val listener: AgentListener = AgentListener.NONE,
 ) {
-    private val log = config.logger
+    private val log = config.safeLogger
     private val statusLock = Any()
     @Volatile private var current = AgentStatus()
     private val core = AgentCore(config, provider, onGetDataServed = {})
     private val verifier = HubVerifier(config.parsedHubKeys)
     private val random = Random()
+    /** Test seam: builds the HTTP stack for a window / start(). */
+    internal var httpClientsFactory: (AgentConfig) -> HttpClients = ::HttpClients
 
     // lifecycle state, guarded by `lifecycle`
     private val lifecycle = Any()
@@ -75,7 +77,7 @@ class BeszelAgent(
             check(!windowActive) { "an awake window is running" }
             if (supervisor != null) return
             stopRequested = false
-            http = if (config.hubUrl != null) HttpClients(config) else null
+            http = if (config.hubUrl != null) httpClientsFactory(config) else null
             update { copy(running = true) }
             config.experimentalSshServer?.let { cfg ->
                 val server = SshAgentServer(config, cfg, core, object : SshAgentServer.Host {
@@ -143,7 +145,7 @@ class BeszelAgent(
                 val auth = outcome.kind == SessionOutcome.Kind.AUTH_FAILED
                 var delay = config.backoff.delayMs(maxOf(attempt - 1, 0), random, auth)
                 synchronized(lifecycle) { if (skipBackoffOnce) { skipBackoffOnce = false; delay = 0; attempt = 0 } }
-                outcome.message?.let { msg -> update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) } }
+                outcome.message?.let { msg -> update { copy(lastError = config.scrub(msg), lastErrorAtMs = System.currentTimeMillis()) } }
                 log.log(AgentLogger.Level.INFO, "connection ended (${outcome.kind}${outcome.message?.let { ": $it" } ?: ""}); retry in $delay ms", null)
                 if (delay > 0) {
                     update { copy(nextAttemptInMs = delay) }
@@ -156,7 +158,7 @@ class BeszelAgent(
             // stop() interrupted us
         } catch (e: Throwable) {
             log.log(AgentLogger.Level.ERROR, "supervisor crashed", e)
-            update { copy(lastError = "supervisor crashed: ${e.message}", lastErrorAtMs = System.currentTimeMillis()) }
+            update { copy(lastError = config.scrub("supervisor crashed: ${e.message}"), lastErrorAtMs = System.currentTimeMillis()) }
         } finally {
             update { copy(state = ConnectionState.DISCONNECTED) }
         }
@@ -181,7 +183,7 @@ class BeszelAgent(
         val s: WsSession
         synchronized(lifecycle) {
             if (stopRequested) return null
-            s = WsSession(config, core, verifier, fingerprint, http!!.client, host)
+            s = WsSession(config, core, verifier, fingerprint, http!!.client, host, sshPort = { ssh?.boundPort })
             activeSession = s
         }
         update { copy(connectAttempts = connectAttempts + 1) }
@@ -214,7 +216,13 @@ class BeszelAgent(
             check(!windowActive) { "another window is running" }
             windowActive = true
             stopRequested = false
-            clients = HttpClients(config)
+            // Built after the flag is set but guarded: a failure here must not leave the agent "busy" forever.
+            clients = try { httpClientsFactory(config) } catch (e: Exception) {
+                windowActive = false
+                val msg = config.scrub("${e.javaClass.simpleName}: ${e.message}")
+                update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) }
+                return WindowResult(WindowEnd.CONNECT_FAILED, 0, 0, 0, msg)
+            }
             http = clients
         }
         val t0 = System.nanoTime()
@@ -241,7 +249,7 @@ class BeszelAgent(
                     }
                 }
             }
-            val s = WsSession(config, core, verifier, fingerprint, clients.client, host)
+            val s = WsSession(config, core, verifier, fingerprint, clients.client, host, sshPort = { ssh?.boundPort })
             session = s
             synchronized(lifecycle) { activeSession = s }
             s.start()
@@ -276,7 +284,7 @@ class BeszelAgent(
                 if (!s.await(1_500)) s.cancel()
             } else {
                 val o = ended!!
-                error = o.message
+                error = o.message?.let { config.scrub(it) }
                 end = when (o.kind) {
                     SessionOutcome.Kind.CONNECT_FAILED -> WindowEnd.CONNECT_FAILED
                     SessionOutcome.Kind.AUTH_FAILED -> WindowEnd.AUTH_FAILED
@@ -287,7 +295,7 @@ class BeszelAgent(
             if (error != null) update { copy(lastError = error, lastErrorAtMs = System.currentTimeMillis()) }
             return WindowResult(end, dataServed, totalServed, elapsedMs(), error)
         } catch (e: Exception) {
-            val msg = "${e.javaClass.simpleName}: ${e.message}"
+            val msg = config.scrub("${e.javaClass.simpleName}: ${e.message}")
             log.log(AgentLogger.Level.ERROR, "window failed", e)
             update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) }
             session?.cancel()
