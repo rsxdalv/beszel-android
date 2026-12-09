@@ -55,8 +55,12 @@ data class SshServerConfig(
     val bindAddress: String = "0.0.0.0",
     /** Connections without traffic for this long are closed (the Go agent uses 70 s). */
     val idleTimeoutMs: Long = 70_000,
-    /** Simultaneous connections; further ones are closed at once. A hub keeps a single one. */
+    /** Authenticated (hub) connections at once; a further one is disconnected after authenticating. A hub keeps a single one. */
     val maxConnections: Int = 4,
+    /** Peers still in the handshake/authentication at once; further ones are closed at once. Independent of [maxConnections]. */
+    val maxUnauthenticated: Int = 2,
+    /** Absolute time from accept to successful authentication (not per read), so slow-drip peers cannot hold a slot. */
+    val loginTimeoutMs: Long = 30_000,
 )
 
 /**

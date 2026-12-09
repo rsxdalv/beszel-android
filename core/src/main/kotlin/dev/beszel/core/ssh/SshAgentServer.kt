@@ -34,6 +34,7 @@ internal class SshAgentServer(
     private val cfg: SshServerConfig,
     private val core: AgentCore,
     private val host: Host,
+    private val serverSocketFactory: () -> ServerSocket = { ServerSocket() },
 ) {
     interface Host {
         fun onStatus(s: SshStatus)
@@ -62,7 +63,7 @@ internal class SshAgentServer(
             stopped = false
             hostKey = SshHostKey.loadOrCreate(config.dataDir)
             val ss = try {
-                ServerSocket().apply {
+                serverSocketFactory().apply {
                     reuseAddress = true
                     bind(InetSocketAddress(InetAddress.getByName(cfg.bindAddress), cfg.port))
                 }
@@ -89,6 +90,7 @@ internal class SshAgentServer(
             serverSocket?.let { try { it.close() } catch (e: IOException) { } }
             serverSocket = null
             accept = acceptThread; acceptThread = null
+            accept?.interrupt() // wakes a back-off sleep after a failed accept()
             conns = connections.toList()
             threads = connectionThreads.toList()
         }
@@ -107,32 +109,57 @@ internal class SshAgentServer(
     }
 
     private fun acceptLoop(ss: ServerSocket) {
+        var failures = 0
         while (!ss.isClosed) {
-            val socket = try { ss.accept() } catch (e: IOException) { break }
-            val conn = SshServerConnection(
-                socket = socket, hostKey = hostKey, authorizedKeys = config.parsedHubKeys,
-                serverVersion = "SSH-2.0-beszel_${config.agentVersion}",
-                idleTimeoutMs = cfg.idleTimeoutMs, loginTimeoutMs = LOGIN_TIMEOUT_MS, log = log,
-                threadFactory = { n, r -> newThread(n) { r.run() } },
-                handler = ::serve,
-                onAuthenticated = { synchronized(lock) { authenticated++; publish() } },
-            )
-            val accepted = synchronized(lock) {
-                if (stopped || connections.size >= cfg.maxConnections) false
-                else { connections.add(conn); true }
+            val socket = try { ss.accept().also { failures = 0 } } catch (e: IOException) {
+                // EMFILE and friends are transient: log, back off, keep serving; only stop() ends the loop.
+                if (ss.isClosed || synchronized(lock) { stopped }) break
+                failures++
+                synchronized(lock) { lastError = "accept failed: ${e.message}"; publish() }
+                log.log(AgentLogger.Level.WARN, "ssh accept failed (#$failures), retrying", e)
+                try { Thread.sleep(minOf(1_000L, 50L shl minOf(failures, 5))) } catch (i: InterruptedException) { break }
+                continue
             }
-            if (!accepted) { conn.close(); continue }
-            val t = newThread("beszel-ssh-conn") {
-                try { conn.run() } finally {
-                    synchronized(lock) {
-                        connections.remove(conn); connectionThreads.remove(Thread.currentThread())
-                        if (conn.authenticated) authenticated--
-                        publish()
-                    }
+            try { admit(socket) } catch (e: Exception) {
+                log.log(AgentLogger.Level.WARN, "ssh: dropping a connection that could not be set up", e)
+                try { socket.close() } catch (c: IOException) { }
+            }
+        }
+    }
+
+    /** Starts a connection thread unless too many unauthenticated peers are already in the handshake. */
+    private fun admit(socket: Socket) {
+        val conn = SshServerConnection(
+            socket = socket, hostKey = hostKey, authorizedKeys = config.parsedHubKeys,
+            serverVersion = "SSH-2.0-beszel_${config.agentVersion}",
+            idleTimeoutMs = cfg.idleTimeoutMs, loginTimeoutMs = cfg.loginTimeoutMs, log = log,
+            threadFactory = { n, r -> newThread(n) { r.run() } },
+            handler = ::serve,
+            onAuthenticated = {
+                synchronized(lock) {
+                    if (authenticated >= cfg.maxConnections) false else { authenticated++; publish(); true }
+                }
+            },
+        )
+        val accepted = synchronized(lock) {
+            // Unauthenticated peers have their own small budget so they can never crowd out the hub's session.
+            if (stopped || connections.count { !it.authenticated } >= cfg.maxUnauthenticated) false
+            else { connections.add(conn); true }
+        }
+        if (!accepted) { conn.close(); return }
+        val t = newThread("beszel-ssh-conn") {
+            try { conn.run() } finally {
+                synchronized(lock) {
+                    connections.remove(conn); connectionThreads.remove(Thread.currentThread())
+                    if (conn.authenticated) authenticated--
+                    publish()
                 }
             }
-            synchronized(lock) { connectionThreads.add(t) }
-            t.start()
+        }
+        synchronized(lock) { connectionThreads.add(t) }
+        try { t.start() } catch (e: Throwable) {
+            synchronized(lock) { connections.remove(conn); connectionThreads.remove(t) }
+            conn.close(); throw if (e is Exception) e else RuntimeException(e)
         }
     }
 
@@ -168,7 +195,6 @@ internal class SshAgentServer(
     }
 
     companion object {
-        private const val LOGIN_TIMEOUT_MS = 30_000L
         private val MIN_CBOR = intArrayOf(0, 12, 0)
         private val MIN_AGENT_RESPONSE = intArrayOf(0, 13, 0)
 
