@@ -378,4 +378,18 @@ class FakeHubAgentTest {
         // OkHttp's own shared TaskRunner threads are daemon and expire by themselves; report for the record
         println("remaining OkHttp threads: " + Thread.getAllStackTraces().keys.filter { it.name.startsWith("OkHttp") }.map { "${it.name} daemon=${it.isDaemon}" })
     }
+
+    /** Regression: OkHttp followed redirects and resent X-Token to the redirect target. */
+    @Test fun redirectsAreNotFollowedAndTheTokenNeverReachesTheTarget() {
+        FakeHub().use { target ->
+            hub.script = { HubScript().apply { rejectWithStatus = 302 } }
+            hub.redirectTo = "${target.url}/api/beszel/agent-connect"
+            val r = BeszelAgent(cfg(), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 5_000))
+            assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+            assertTrue(r.error!!.contains("redirect"), r.error)
+            assertEquals(1, hub.connectionCount)
+            assertEquals(0, target.connectionCount, "redirect target must not be contacted")
+            assertEquals(0, target.server.requestCount)
+        }
+    }
 }

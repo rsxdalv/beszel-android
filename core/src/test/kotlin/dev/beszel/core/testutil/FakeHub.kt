@@ -56,6 +56,8 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
     val upgradeRequests = CopyOnWriteArrayList<RecordedRequest>()
     val connections = CopyOnWriteArrayList<HubSide>()
     @Volatile var script: (Int) -> HubScript = { HubScript() }
+    /** Sent as `Location` when a script rejects with a 3xx status. */
+    @Volatile var redirectTo: String? = null
     private val count = AtomicInteger()
 
     init {
@@ -65,7 +67,9 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
                 connectTimes += System.nanoTime() / 1_000_000
                 upgradeRequests += request
                 val s = script(n)
-                s.rejectWithStatus?.let { return MockResponse().setResponseCode(it).setBody("rejected") }
+                s.rejectWithStatus?.let { code ->
+                    return MockResponse().setResponseCode(code).setBody("rejected").also { r -> redirectTo?.let { r.setHeader("Location", it) } }
+                }
                 val side = HubSide(this@FakeHub, s)
                 connections += side
                 return MockResponse().withWebSocketUpgrade(side)

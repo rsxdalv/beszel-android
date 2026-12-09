@@ -34,6 +34,9 @@ internal class HttpClients(config: AgentConfig) {
         .writeTimeout(config.connectTimeoutMs, TimeUnit.MILLISECONDS)
         .pingInterval(config.pingIntervalMs, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
+        // Never follow redirects: OkHttp would resend X-Token and the HUB_HEADERS secrets to wherever Location points.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .apply {
             config.caCertificatesPem?.let { pem ->
                 val tm = trustManagerWith(pem)
