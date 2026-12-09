@@ -116,4 +116,12 @@ class AgentConfigTest {
         assertFalse(c("wss://hub").isCleartext)
         assertFalse(c(null).isCleartext)
     }
+
+    /** Regression: a bad PEM only blew up later inside runWindow(). */
+    @Test fun caCertificatesAreValidatedUpFront() {
+        val e = assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = "https://h", token = "tok", hubPublicKeys = key, caCertificatesPem = "not a certificate") }
+        assertTrue(e.message!!.contains("caCertificatesPem"))
+        val pem = javaClass.getResource("/tls/test-hub.pem")!!.readText()
+        AgentConfig(hubUrl = "https://h", token = "tok", hubPublicKeys = key, caCertificatesPem = pem)
+    }
 }

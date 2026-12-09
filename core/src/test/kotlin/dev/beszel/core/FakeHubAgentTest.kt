@@ -3,6 +3,7 @@ package dev.beszel.core
 import dev.beszel.core.cbor.asMap
 import dev.beszel.core.testutil.FakeHub
 import dev.beszel.core.testutil.FakeStatsProvider
+import dev.beszel.core.ws.HttpClients
 import dev.beszel.core.testutil.FreezableProxy
 import dev.beszel.core.testutil.HubScript
 import org.junit.jupiter.api.AfterEach
@@ -416,5 +417,38 @@ class FakeHubAgentTest {
             assertEquals(0, target.connectionCount, "redirect target must not be contacted")
             assertEquals(0, target.server.requestCount)
         }
+    }
+
+    private fun tlsContext(): javax.net.ssl.SSLSocketFactory {
+        val ks = java.security.KeyStore.getInstance("PKCS12").apply { FakeHubAgentTest::class.java.getResourceAsStream("/tls/test-hub.p12")!!.use { load(it, "changeit".toCharArray()) } }
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance("PKIX") /* SunX509 cannot pick an RSA-PSS scheme for TLS 1.3 */.apply { init(ks, "changeit".toCharArray()) }
+        return javax.net.ssl.SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }.socketFactory
+    }
+
+    /** Covers the caCertificatesPem path (private CA hub over wss) which had no test. */
+    @Test fun privateCaHubIsTrustedOnlyWhenItsCertificateIsConfigured() {
+        FakeHub(tls = tlsContext()).use { tlsHub ->
+            val pem = javaClass.getResource("/tls/test-hub.pem")!!.readText()
+            fun config(ca: String?) = AgentConfig(hubUrl = tlsHub.url.replace("localhost", "127.0.0.1"), token = tlsHub.token, hubPublicKeys = tlsHub.authorizedKey,
+                dataDir = dataDir, connectTimeoutMs = 3_000, caCertificatesPem = ca)
+            assertFalse(config(pem).isCleartext)
+            val ok = BeszelAgent(config(pem), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200))
+            assertEquals(WindowEnd.SERVED, ok.end, ok.toString())
+            val untrusted = BeszelAgent(config(null), FakeStatsProvider()).runWindow(WindowOptions(maxDurationMs = 10_000))
+            assertEquals(WindowEnd.CONNECT_FAILED, untrusted.end, untrusted.toString())
+            assertEquals(0, untrusted.requestsServed)
+        }
+    }
+
+    /** Regression: an exception while building the HTTP stack left windowActive = true, wedging the agent forever. */
+    @Test fun failureWhileSettingUpAWindowDoesNotWedgeTheAgent() {
+        val agent = BeszelAgent(cfg(), FakeStatsProvider())
+        agent.httpClientsFactory = { throw IllegalStateException("cannot build http stack") }
+        val failed = agent.runWindow(WindowOptions(maxDurationMs = 3_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, failed.end)
+        assertTrue(failed.error!!.contains("cannot build http stack"))
+        agent.httpClientsFactory = ::HttpClients
+        assertEquals(WindowEnd.SERVED, agent.runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200)).end, "a later window works")
+        agent.start(); try { await(what = "start() works too") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } } } finally { agent.stop() }
     }
 }

@@ -2,7 +2,10 @@ package dev.beszel.core
 
 import dev.beszel.core.crypto.HubPublicKey
 import java.io.File
+import java.io.ByteArrayInputStream
 import java.net.URI
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
 
 /** Optional diagnostics sink (no android.util.Log in :core). Called from internal threads; must not block. */
 fun interface AgentLogger {
@@ -120,6 +123,10 @@ data class AgentConfig(
         }
         require(isSupportedAgentVersion(agentVersion)) { "agentVersion must be semver >= 0.13.0, got '$agentVersion'" }
         require(connectTimeoutMs > 0 && pingIntervalMs >= 0 && verifyTimeoutMs > 0)
+        caCertificatesPem?.let { pem ->
+            val certs = try { CertificateFactory.getInstance("X.509").generateCertificates(ByteArrayInputStream(pem.toByteArray())) } catch (e: CertificateException) { emptyList() }
+            require(certs.isNotEmpty()) { "caCertificatesPem contains no valid PEM certificate (expected -----BEGIN CERTIFICATE----- blocks)" }
+        }
     }
 
     /** True when the hub connection is not encrypted (`http://` / `ws://`): token and data cross the network in clear text. */

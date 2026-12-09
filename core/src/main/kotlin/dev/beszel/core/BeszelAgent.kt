@@ -40,6 +40,8 @@ class BeszelAgent(
     private val core = AgentCore(config, provider, onGetDataServed = {})
     private val verifier = HubVerifier(config.parsedHubKeys)
     private val random = Random()
+    /** Test seam: builds the HTTP stack for a window / start(). */
+    internal var httpClientsFactory: (AgentConfig) -> HttpClients = ::HttpClients
 
     // lifecycle state, guarded by `lifecycle`
     private val lifecycle = Any()
@@ -75,7 +77,7 @@ class BeszelAgent(
             check(!windowActive) { "an awake window is running" }
             if (supervisor != null) return
             stopRequested = false
-            http = if (config.hubUrl != null) HttpClients(config) else null
+            http = if (config.hubUrl != null) httpClientsFactory(config) else null
             update { copy(running = true) }
             config.experimentalSshServer?.let { cfg ->
                 val server = SshAgentServer(config, cfg, core, object : SshAgentServer.Host {
@@ -214,7 +216,13 @@ class BeszelAgent(
             check(!windowActive) { "another window is running" }
             windowActive = true
             stopRequested = false
-            clients = HttpClients(config)
+            // Built after the flag is set but guarded: a failure here must not leave the agent "busy" forever.
+            clients = try { httpClientsFactory(config) } catch (e: Exception) {
+                windowActive = false
+                val msg = config.scrub("${e.javaClass.simpleName}: ${e.message}")
+                update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) }
+                return WindowResult(WindowEnd.CONNECT_FAILED, 0, 0, 0, msg)
+            }
             http = clients
         }
         val t0 = System.nanoTime()

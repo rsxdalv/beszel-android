@@ -50,7 +50,7 @@ open class HubScript {
  * A scripted stand-in for the Beszel hub's agent endpoint (MockWebServer), speaking the real request framing:
  * HubRequest {0: action, 1: data, 2: id}; the challenge is the ed25519 signature of the token with the hub key.
  */
-class FakeHub(val token: String = "test-token-123") : AutoCloseable {
+class FakeHub(val token: String = "test-token-123", private val tls: javax.net.ssl.SSLSocketFactory? = null) : AutoCloseable {
     val keyPair: Ed25519Sign.KeyPair = Ed25519Sign.KeyPair.newKeyPair()
     val authorizedKey: String get() = authorizedKey(keyPair.publicKey)
     val server = MockWebServer()
@@ -63,6 +63,7 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
     private val count = AtomicInteger()
 
     init {
+        if (tls != null) server.useHttps(tls, false)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val n = count.getAndIncrement()
@@ -80,7 +81,7 @@ class FakeHub(val token: String = "test-token-123") : AutoCloseable {
         server.start()
     }
 
-    val url: String get() = "http://${server.hostName}:${server.port}"
+    val url: String get() = "${if (tls != null) "https" else "http"}://${server.hostName}:${server.port}"
     val connectionCount: Int get() = count.get()
 
     override fun close() { try { server.shutdown() } catch (e: Exception) { } }
