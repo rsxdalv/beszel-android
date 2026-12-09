@@ -46,13 +46,16 @@ data class BackoffPolicy(
  * EXPERIMENTAL: hub -> agent SSH server (the hub dials this device, like for a normal Beszel agent on :45876).
  * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised. Verified against a real hub on a JVM;
  * NOT verified on a real Android device (see docs/CORE_API.md). Needs the phone to be reachable from the hub.
+ * The host key is persisted in `dataDir/ssh_host_key` when [AgentConfig.dataDir] is set, otherwise generated per start.
  */
 data class SshServerConfig(
+    /** TCP port; 0 picks a free one (see [SshStatus.port] for the bound port). */
     val port: Int = 45876,
     /** Interface to bind; "0.0.0.0" = all. */
     val bindAddress: String = "0.0.0.0",
+    /** Connections without traffic for this long are closed (the Go agent uses 70 s). */
     val idleTimeoutMs: Long = 70_000,
-    /** Persisted host key lives in dataDir/ssh_host_key if dataDir is set; otherwise generated per start. */
+    /** Simultaneous connections; further ones are closed at once. A hub keeps a single one. */
     val maxConnections: Int = 4,
 )
 
