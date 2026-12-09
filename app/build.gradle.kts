@@ -18,10 +18,25 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // --- collectors (Robolectric) ---
+        unitTests.all {
+            // android-all jars are fetched at test time; point at the same Google mirror used for the build
+            // (repo.maven.apache.org returns 429 through the sandbox proxy).
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
+            it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
+            it.maxHeapSize = "2g"
+        }
+        // --- end collectors (Robolectric) ---
+    }
 }
 dependencies {
     implementation(project(":core"))
     implementation("androidx.appcompat:appcompat:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    // --- collectors ---
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("androidx.test:core:1.6.1")
+    // --- end collectors ---
 }
