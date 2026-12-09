@@ -169,7 +169,13 @@ class Agent:
                 self.log("agent", "ignored-unverified")
             elif action == GET_DATA:
                 opts = data or {}
-                await self.reply(ws, {0: rid, 1: self.combined(bool(opts.get(1)))})
+                if self.a.data_key == 7:  # generic Data field: raw CBOR (not a byte string) embedded under key 7
+                    raw = cbor2.dumps(0) + cbor2.dumps(rid) + cbor2.dumps(7) + cbor2.dumps(self.combined(bool(opts.get(1))))
+                    b = b"\xa2" + raw
+                    self.log("agent->hub", "response", b, id=rid, key=7)
+                    await ws.send(b)
+                else:
+                    await self.reply(ws, {0: rid, 1: self.combined(bool(opts.get(1)))})
             elif action == GET_SMART_DATA:
                 await self.reply(ws, {0: rid, 5: {}})  # empty SMART map
             elif action == SYNC_NETWORK_MONITORS:
@@ -207,6 +213,7 @@ def main():
     p.add_argument("--session", type=float, default=0, help="close the socket after N seconds (SLEEPY emulation)")
     p.add_argument("--log", default="")
     p.add_argument("--payload", default="full", choices=["full", "minimal", "ints", "nodetails", "badutf8", "canonical"])
+    p.add_argument("--data-key", type=int, choices=[1, 7], default=1, help="AgentResponse key carrying CombinedData for GetData")
     p.add_argument("--unsupported", choices=["error", "silent"], default="error")
     a = p.parse_args()
     asyncio.run(Agent(a).run())

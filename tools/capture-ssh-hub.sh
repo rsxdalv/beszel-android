@@ -9,6 +9,8 @@ T="$BESZEL_TOOLS_DIR"; HUBCTL="$TOOLS_SH_DIR/hubctl"
 OUT="$T/data/capture/ssh-hub"; rm -rf "$OUT"; mkdir -p "$OUT"
 COMBINED="${COMBINED:-$TOOLS_SH_DIR/golden/combined-data-with-details.cbor}"
 HUBKEY="$("$HUBCTL" pubkey)"
+# remove leftovers from a previous run so names stay unique
+for n in ssh-via-proxy ssh-stub; do "$HUBCTL" delete-system "$n" >/dev/null 2>&1 || true; done
 cleanup() { kill $(jobs -p) 2>/dev/null; }
 trap cleanup EXIT
 
