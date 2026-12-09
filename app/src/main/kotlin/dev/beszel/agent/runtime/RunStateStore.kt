@@ -1,5 +1,6 @@
 package dev.beszel.agent.runtime
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 
@@ -19,6 +20,8 @@ data class StoredWindow(
 }
 
 /** Non-secret runtime facts that must outlive the process: last window, rate baseline, diagnostics text, service errors. */
+// commit(): results must hit the disk before a worker process can be killed (see SettingsStore).
+@SuppressLint("ApplySharedPref")
 class RunStateStore(context: Context) {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 

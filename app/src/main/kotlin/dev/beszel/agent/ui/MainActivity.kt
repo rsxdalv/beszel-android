@@ -1,6 +1,7 @@
 package dev.beszel.agent.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -82,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var selectedIntervalMin = AgentSettings.DEFAULT_INTERVAL_MIN
     private var programmatic = false
     private var pendingEnable = false
+    /** True from the moment the user flips the switch on until the agent is really enabled (or refused). */
+    private var enabling = false
     private var notifRequestFromButton = false
     private var nextWindowMs: Long? = null
 
@@ -202,6 +205,8 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------------------------------------- form <-> settings
 
+    // The number fields are parsed back with toIntOrNull(), so they must stay ASCII digits (no locale formatting).
+    @SuppressLint("SetTextI18n")
     private fun fillForm(s: AgentSettings) {
         programmatic = true
         try {
@@ -297,8 +302,10 @@ class MainActivity : AppCompatActivity() {
             renderStatus()
             return
         }
+        enabling = true
         val s = saveForm(showToast = false)
         if (s == null) {
+            enabling = false
             setEnabledUi(false)
             return
         }
@@ -312,6 +319,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun doEnable() {
         val v = g.controller.enable()
+        enabling = false
         if (!v.ok) {
             showErrors(v)
             setEnabledUi(false)
@@ -358,6 +366,7 @@ class MainActivity : AppCompatActivity() {
      * Sideload build: asks Android's direct "allow always running in background" dialog (needs the
      * REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission, which Google Play restricts). Falls back to the system list.
      */
+    @SuppressLint("BatteryLife") // sideload build; Play policy restricts this action (see manifest comment)
     private fun openBatterySettings() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
@@ -432,6 +441,8 @@ class MainActivity : AppCompatActivity() {
         }
         tvState.text = state
         tvStatusDetail.text = lines.joinToString("\n")
+        // the switch follows the stored intent (e.g. after "Stop" in the notification), unless a permission prompt is pending
+        if (!enabling && switchRun.isChecked != s.enabled) setEnabledUi(s.enabled)
     }
 
     private fun describeInterval(s: AgentSettings): String = when {

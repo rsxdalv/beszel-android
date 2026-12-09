@@ -306,4 +306,17 @@ class MainActivityTest {
         assertEquals(Uri.parse("package:${app().packageName}"), i.data)
         assertTrue(a.text(R.id.tvBatteryStatus).contains("Battery optimization is on"))
     }
+
+    @Test fun runSwitchFollowsAStopFromTheNotification() {
+        shadowOf(app()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val a = launch()
+        a.fillValid()
+        a.v<MaterialSwitch>(R.id.switchRun).isChecked = true; idle()
+        assertTrue(a.v<MaterialSwitch>(R.id.switchRun).isChecked)
+        graph.settings.setEnabled(false) // what the notification's Stop action does
+        graph.bus.update { copy(serviceRunning = false, agent = null) }
+        idle()
+        assertFalse(a.v<MaterialSwitch>(R.id.switchRun).isChecked)
+        assertEquals("Stopped", a.text(R.id.tvState))
+    }
 }

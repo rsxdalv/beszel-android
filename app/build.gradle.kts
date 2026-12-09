@@ -16,6 +16,9 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = false
+        // UseKtx: the app deliberately avoids core-ktx (light dependencies); GradleDependency: versions are pinned on purpose.
+        // ObsoleteSdkInt: AAPT2 only accepts adaptive icons under mipmap-anydpi-v26 (verified: plain mipmap-anydpi is not found).
+        disable += setOf("UseKtx", "GradleDependency", "ObsoleteSdkInt")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

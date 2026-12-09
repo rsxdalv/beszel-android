@@ -83,7 +83,8 @@ class AgentController(private val graph: AppGraph) {
     }
 
     private fun stopService() {
-        context.stopService(Intent(context, AgentService::class.java))
+        val intent = Intent(context, AgentService::class.java)
+        context.stopService(intent)
     }
 
     /** Settings the Save button applies without touching enabled. Re-applies if currently running. */

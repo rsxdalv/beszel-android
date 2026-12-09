@@ -114,7 +114,12 @@ class AgentService : Service() {
             acquireLocks(settings)
             val watcher = NetworkWatcher(this) { agent?.networkChanged() }
             network = watcher
-            watcher.start()
+            try {
+                watcher.start()
+            } catch (e: RuntimeException) {
+                // Without the callback the agent still reconnects by itself (ping timeout + backoff), just a bit later.
+                android.util.Log.w("BeszelAgent", "network callback unavailable: ${e.javaClass.simpleName}")
+            }
             a.start()
         }
         val initial = agent?.status

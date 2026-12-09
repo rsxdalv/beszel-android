@@ -1,5 +1,6 @@
 package dev.beszel.agent.settings
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.provider.Settings
@@ -13,6 +14,9 @@ import java.util.UUID
  * must decrypt unattended at boot (so the key cannot require the user), which leaves root/physical access as the only
  * realistic attacker, and AndroidKeyStore cannot be exercised in unit tests here. See docs/APP.md.
  */
+// commit() is deliberate: a boot receiver / restarted service may read the prefs right after a write, possibly in a process
+// that is about to die, so writes must be on disk before the call returns.
+@SuppressLint("ApplySharedPref")
 class SettingsStore(private val context: Context) {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -67,6 +71,8 @@ class SettingsStore(private val context: Context) {
      * Created once and kept in the prefs. Preferred input is ANDROID_ID (it survives "clear data" and reinstall with the
      * same signing key, so the hub keeps recognising the phone); a random UUID otherwise. Only its hash leaves the device.
      */
+    // ANDROID_ID is used on purpose: it is the only per-install-stable id that survives "clear data"; only its hash leaves the device.
+    @SuppressLint("HardwareIds")
     @Synchronized
     fun fingerprintSeed(): String {
         prefs.getString(K_SEED, null)?.let { return it }
