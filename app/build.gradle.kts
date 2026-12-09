@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,7 +17,7 @@ android {
     // Release signing: keystore/keystore.properties (git-ignored) if present, else the release APK is left unsigned.
     // R8/minify is deliberately OFF: the app was only exercised un-minified (Robolectric, no device), so shipping a
     // shrunk build would ship untested code paths (Tink/OkHttp reflection, WorkManager initialisers).
-    val ksProps = java.util.Properties().apply {
+    val ksProps = Properties().apply {
         val f = rootProject.file("keystore/keystore.properties")
         if (f.exists()) f.inputStream().use { load(it) }
     }

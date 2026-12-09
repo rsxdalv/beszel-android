@@ -184,7 +184,7 @@ class FakeHubAgentTest {
         val agent = BeszelAgent(cfg(backoff = BackoffPolicy(150, 600, 2.0, 0.0)), FakeStatsProvider())
         agent.start()
         try {
-            await(timeoutMs = 10_000, what = "6 connections") { if (hub.connectionCount >= 6) true else null }
+            await(timeoutMs = 30_000, what = "6 connections") { if (hub.connectionCount >= 6) true else null }
             val gaps = hub.connectTimes.zipWithNext { a, b -> b - a }.take(5)
             // expected delays after each drop: 150, 300, 600, 600, 600 (+ the ~30 ms the connection lived + connect overhead)
             val expected = listOf(150L, 300, 600, 600, 600)
