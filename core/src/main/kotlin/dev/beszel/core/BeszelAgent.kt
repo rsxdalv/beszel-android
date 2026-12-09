@@ -34,7 +34,7 @@ class BeszelAgent(
     private val provider: StatsProvider,
     private val listener: AgentListener = AgentListener.NONE,
 ) {
-    private val log = config.logger
+    private val log = config.safeLogger
     private val statusLock = Any()
     @Volatile private var current = AgentStatus()
     private val core = AgentCore(config, provider, onGetDataServed = {})
@@ -143,7 +143,7 @@ class BeszelAgent(
                 val auth = outcome.kind == SessionOutcome.Kind.AUTH_FAILED
                 var delay = config.backoff.delayMs(maxOf(attempt - 1, 0), random, auth)
                 synchronized(lifecycle) { if (skipBackoffOnce) { skipBackoffOnce = false; delay = 0; attempt = 0 } }
-                outcome.message?.let { msg -> update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) } }
+                outcome.message?.let { msg -> update { copy(lastError = config.scrub(msg), lastErrorAtMs = System.currentTimeMillis()) } }
                 log.log(AgentLogger.Level.INFO, "connection ended (${outcome.kind}${outcome.message?.let { ": $it" } ?: ""}); retry in $delay ms", null)
                 if (delay > 0) {
                     update { copy(nextAttemptInMs = delay) }
@@ -156,7 +156,7 @@ class BeszelAgent(
             // stop() interrupted us
         } catch (e: Throwable) {
             log.log(AgentLogger.Level.ERROR, "supervisor crashed", e)
-            update { copy(lastError = "supervisor crashed: ${e.message}", lastErrorAtMs = System.currentTimeMillis()) }
+            update { copy(lastError = config.scrub("supervisor crashed: ${e.message}"), lastErrorAtMs = System.currentTimeMillis()) }
         } finally {
             update { copy(state = ConnectionState.DISCONNECTED) }
         }
@@ -276,7 +276,7 @@ class BeszelAgent(
                 if (!s.await(1_500)) s.cancel()
             } else {
                 val o = ended!!
-                error = o.message
+                error = o.message?.let { config.scrub(it) }
                 end = when (o.kind) {
                     SessionOutcome.Kind.CONNECT_FAILED -> WindowEnd.CONNECT_FAILED
                     SessionOutcome.Kind.AUTH_FAILED -> WindowEnd.AUTH_FAILED
@@ -287,7 +287,7 @@ class BeszelAgent(
             if (error != null) update { copy(lastError = error, lastErrorAtMs = System.currentTimeMillis()) }
             return WindowResult(end, dataServed, totalServed, elapsedMs(), error)
         } catch (e: Exception) {
-            val msg = "${e.javaClass.simpleName}: ${e.message}"
+            val msg = config.scrub("${e.javaClass.simpleName}: ${e.message}")
             log.log(AgentLogger.Level.ERROR, "window failed", e)
             update { copy(lastError = msg, lastErrorAtMs = System.currentTimeMillis()) }
             session?.cancel()

@@ -114,4 +114,20 @@ class AgentCoreTest {
         }
         assertNotNull(CborWriter())
     }
+
+    @Test fun providerFailureNeverLeaksTheTokenToTheHubOrTheLog() {
+        val secret = "tok-very-secret-123"
+        val logged = ArrayList<String>()
+        val config = AgentConfig(hubUrl = "http://hub:8090", token = secret, hubPublicKeys = key,
+            logger = dev.beszel.core.AgentLogger { _, m, e -> logged += m; var t = e; while (t != null) { logged += t.message.orEmpty(); t = t.cause } })
+        val failing = object : dev.beszel.core.StatsProvider {
+            override fun deviceInfo() = provider.deviceInfo()
+            override fun sample(): dev.beszel.core.DeviceSnapshot = throw IllegalStateException("upstream said: bad token $secret", RuntimeException("cause $secret"))
+        }
+        val reply = AgentCore(config, failing).handle(req(Action.GET_DATA, opts(60000)), ConnectionType.WEBSOCKET)
+        val message = assertIs<Reply.Error>(reply).message
+        assertTrue(message.contains("bad token ***"), message)
+        assertTrue(logged.isNotEmpty())
+        assertTrue(logged.none { it.contains(secret) }, logged.toString())
+    }
 }

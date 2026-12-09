@@ -69,7 +69,7 @@ internal class WsSession(
     private val host: SessionHost,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val log = config.logger
+    private val log = config.safeLogger
     private val done = CountDownLatch(1)
     private val finished = AtomicBoolean(false)
     @Volatile private var ws: WebSocket? = null
@@ -88,14 +88,15 @@ internal class WsSession(
         val url = config.webSocketUrl ?: throw IllegalStateException("no hubUrl")
         val rb = Request.Builder().url(url)
             .header("User-Agent", config.userAgent)
-            .header("X-Token", config.token)
+            .header("X-Token", config.authToken)
             .header("X-Beszel", config.agentVersion)
         for ((k, v) in config.hubHeaders) {
             if (k.equals("X-Token", true) || k.equals("X-Beszel", true)) {
                 log.log(AgentLogger.Level.WARN, "ignoring reserved HUB_HEADERS entry $k", null)
                 continue
             }
-            rb.addHeader(k, v)
+            // A configured User-Agent replaces ours; any other repeated name is sent as an additional header.
+            if (k.equals("User-Agent", true)) rb.header(k, v) else rb.addHeader(k, v)
         }
         ws = client.newWebSocket(rb.build(), Listener())
     }
@@ -122,7 +123,7 @@ internal class WsSession(
 
     private fun finish(kind: SessionOutcome.Kind, message: String?) {
         if (!finished.compareAndSet(false, true)) return
-        outcome = SessionOutcome(kind, message, verified, nowMs() - startedAtMs)
+        outcome = SessionOutcome(kind, message?.let { config.scrub(it) }, verified, nowMs() - startedAtMs)
         workers.shutdownNow()
         host.onState(ConnectionState.DISCONNECTED)
         done.countDown()
@@ -171,7 +172,7 @@ internal class WsSession(
     private fun handleChallenge(req: HubRequest) {
         val m = req.data.asMap()
         val sig = m?.bytesAt(0)
-        if (sig == null || !verifier.verifyToken(config.token, sig)) {
+        if (sig == null || !verifier.verifyToken(config.authToken, sig)) {
             fail(SessionOutcome.Kind.AUTH_FAILED, "invalid hub signature - check the hub public key")
             return
         }
