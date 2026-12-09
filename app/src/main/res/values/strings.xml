@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Beszel Agent</string>
+    <string name="channel_status">Agent status</string>
+    <string name="channel_status_description">Persistent notification while the always-on agent runs</string>
+    <string name="action_stop">Stop</string>
+
+    <string name="section_status">Status</string>
+    <string name="section_mode">Mode</string>
+    <string name="section_hub">Hub</string>
+    <string name="section_options">Options</string>
+    <string name="section_system">Android &amp; battery</string>
+    <string name="section_diagnostics">Diagnostics</string>
+
+    <string name="mode_always_on">Always on</string>
+    <string name="mode_sleepy">Sleepy (periodic)</string>
+    <string name="mode_help_always_on">Always on: a foreground service keeps one connection to the hub open and reconnects by itself. The hub shows this phone as up with a sample every minute. A notification stays visible while it runs. Uses more battery.</string>
+    <string name="mode_help_sleepy">Sleepy: nothing runs between windows (no service, no notification, no wake lock). Android wakes the app every N minutes; it connects, answers the hub\'s requests for a few seconds and disconnects. The hub marks the phone as down about 5 seconds after every window and you get roughly one sample per window, so 1-minute charts have gaps. Android may delay windows in Doze or when the app is rarely used.</string>
+
+    <string name="switch_run_always_on">Run the always-on agent</string>
+    <string name="switch_run_sleepy">Schedule sleepy windows</string>
+
+    <string name="hint_hub_url">Hub URL</string>
+    <string name="helper_hub_url">e.g. https://beszel.example.com or http://192.168.1.10:8090</string>
+    <string name="hint_token">Token</string>
+    <string name="helper_token">From the hub\'s \"Add system\" dialog (or a universal token). Stored only on this phone.</string>
+    <string name="hint_hub_key">Hub public key</string>
+    <string name="helper_hub_key">One line starting with ssh-ed25519, from the \"Add system\" dialog</string>
+    <string name="hint_device_name">Device name (optional)</string>
+    <string name="helper_device_name">Overrides the name Android reports. Letters, digits, . _ -</string>
+    <string name="hint_headers">Extra hub headers (optional)</string>
+    <string name="helper_headers">One \"Name: value\" per line, e.g. for Cloudflare Access</string>
+    <string name="warn_cleartext">This URL is not https: the token travels unencrypted. Fine on a trusted LAN or VPN.</string>
+
+    <string name="switch_keep_awake">Keep CPU awake (partial wake lock + Wi-Fi lock)</string>
+    <string name="help_keep_awake">Off by default. Increases battery use; Android ignores wake locks in Doze unless battery optimization is off for this app.</string>
+    <string name="switch_ssh">Experimental: SSH listener (hub connects to the phone)</string>
+    <string name="help_ssh">Unverified on Android. Needs the hub to reach the phone on its LAN/VPN address. Add the phone in the hub with this port. WebSocket stays the supported transport.</string>
+    <string name="hint_ssh_port">SSH port</string>
+
+    <string name="hint_interval">Wake interval</string>
+    <string name="hint_max_window">Maximum window (seconds)</string>
+    <string name="hint_linger">Linger after last request (seconds)</string>
+    <string name="help_interval">Android\'s periodic work cannot run more often than every 15 minutes. 5 and 10 minutes use chained one-time work: approximate, and batched by Android in Doze.</string>
+    <string name="button_wake_now">Wake now</string>
+
+    <string name="switch_boot">Start on boot</string>
+    <string name="help_boot">Always on: restart the service after a reboot. Sleepy: Android keeps the schedule across reboots anyway.</string>
+
+    <string name="button_save">Save settings</string>
+    <string name="button_battery">Battery optimization</string>
+    <string name="button_notifications">Allow notifications</string>
+    <string name="button_refresh_diag">Refresh diagnostics</string>
+
+    <string name="notif_denied">Notifications are off: the always-on service still runs, but its status notification is hidden.</string>
+    <string name="notif_ok">Notifications are allowed.</string>
+    <string name="battery_exempt">Battery optimization is off for this app (best for Always on).</string>
+    <string name="battery_not_exempt">Battery optimization is on: Android may delay windows and stop background network access.</string>
+
+    <string name="toast_saved">Settings saved</string>
+    <string name="toast_invalid">Fix the highlighted fields</string>
+    <string name="toast_wake_requested">Window requested</string>
+    <string name="toast_wake_not_sleepy">Wake now is only available in sleepy mode</string>
+</resources>

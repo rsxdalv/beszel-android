@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same order as AgentSettings.INTERVAL_CHOICES_MIN -->
+    <string-array name="interval_labels">
+        <item>5 minutes (approximate, chained)</item>
+        <item>10 minutes (approximate, chained)</item>
+        <item>15 minutes</item>
+        <item>30 minutes</item>
+        <item>1 hour</item>
+        <item>2 hours</item>
+        <item>6 hours</item>
+    </string-array>
+</resources>
