@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""hubctl - tiny API helper for the local Beszel test hub (stdlib only, python>=3.8).
+
+  hubctl login                              authenticate, cache token, print user record id
+  hubctl pubkey                             hub SSH public key text (= agent KEY)
+  hubctl universal-token [--permanent] [--disable] [--token T]
+                                            enable/read a universal token (agent-initiated registration)
+  hubctl add-system --host H --port P --name N [--token T]
+                                            create system (SSH mode); with --token also creates the
+                                            fingerprints record so an agent can connect over WebSocket
+  hubctl system-token <system>              per-system token (fingerprints record) for WS mode
+  hubctl systems [--json]                   name / status / host:port / info
+  hubctl stats <system> [--type 1m] [-n 1] [--raw]   latest system_stats + info/details records
+  hubctl delete-system <system>
+  hubctl api METHOD PATH [JSON_BODY]        raw authenticated call
+
+<system> may be a record id or a system name.
+Env: HUB_URL (default http://127.0.0.1:8090), HUB_EMAIL, HUB_PASSWORD, BESZEL_TOOLS_DIR
+"""
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TOOLS = os.environ.get("BESZEL_TOOLS_DIR", "/home/user/beszel-tools")
+HUB = os.environ.get("HUB_URL") or "http://%s:%s" % (
+    os.environ.get("HUB_HOST", "127.0.0.1"), os.environ.get("HUB_PORT", "8090"))
+EMAIL = os.environ.get("HUB_EMAIL", "test@example.com")
+PASSWORD = os.environ.get("HUB_PASSWORD", "beszel-test-pass-123")
+TOKEN_FILE = os.path.join(TOOLS, "data", "hubctl.token")
+
+
+class ApiError(Exception):
+    def __init__(self, status, body):
+        super().__init__("HTTP %s: %s" % (status, body))
+        self.status = status
+        self.body = body
+
+
+def http(method, path, body=None, token=None, timeout=15):
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = token
+    req = urllib.request.Request(HUB + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        raise ApiError(e.code, e.read().decode(errors="replace"))
+    except urllib.error.URLError as e:
+        raise SystemExit("cannot reach hub at %s: %s (try tools/hub.sh start)" % (HUB, e.reason))
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw.decode(errors="replace")
+
+
+def login(force=False):
+    if not force and os.path.exists(TOKEN_FILE):
+        tok = open(TOKEN_FILE).read().strip()
+        try:
+            http("GET", "/api/beszel/info", token=tok)
+            return tok
+        except ApiError:
+            pass
+    r = http("POST", "/api/collections/users/auth-with-password",
+             {"identity": EMAIL, "password": PASSWORD})
+    os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
+    with open(TOKEN_FILE, "w") as f:
+        f.write(r["token"])
+    os.chmod(TOKEN_FILE, 0o600)
+    return r["token"], r["record"]["id"]
+
+
+def tok():
+    t = login()
+    return t[0] if isinstance(t, tuple) else t
+
+
+def find_system(ref):
+    t = tok()
+    q = urllib.parse.urlencode({"perPage": 200})
+    items = http("GET", "/api/collections/systems/records?" + q, token=t)["items"]
+    for s in items:
+        if s["id"] == ref or s["name"] == ref:
+            return s
+    raise SystemExit("no such system: %s" % ref)
+
+
+def cmd_login(a):
+    t = login(force=True)
+    print("ok user=%s id=%s token_file=%s" % (EMAIL, t[1], TOKEN_FILE))
+
+
+def cmd_pubkey(a):
+    print(http("GET", "/api/beszel/info", token=tok())["key"])
+
+
+def cmd_universal_token(a):
+    t = tok()
+    body = {"token": a.token or "", "enable": 0 if a.disable else 1, "permanent": 1 if a.permanent else 0}
+    r = http("POST", "/api/beszel/universal-token", body, token=t)
+    if a.json:
+        print(json.dumps(r))
+    else:
+        print(r["token"])
+        print("active=%s permanent=%s" % (r["active"], r["permanent"]), file=sys.stderr)
+
+
+def cmd_add_system(a):
+    me = http("POST", "/api/collections/users/auth-refresh", token=tok())
+    uid = me["record"]["id"]
+    s = http("POST", "/api/collections/systems/records",
+             {"name": a.name, "host": a.host, "port": str(a.port), "users": [uid]}, token=tok())
+    out = {"id": s["id"], "name": s["name"], "host": s["host"], "port": s["port"]}
+    if a.token:
+        http("POST", "/api/collections/fingerprints/records", {"system": s["id"], "token": a.token}, token=tok())
+        out["token"] = a.token
+    print(json.dumps(out))
+
+
+def cmd_system_token(a):
+    s = find_system(a.system)
+    f = http("GET", "/api/collections/fingerprints/records?filter=" +
+             urllib.parse.quote('system="%s"' % s["id"]), token=tok())["items"]
+    if not f:
+        raise SystemExit("no fingerprint record for %s" % a.system)
+    print(f[0]["token"])
+    if a.verbose:
+        print("fingerprint=%r" % f[0].get("fingerprint"), file=sys.stderr)
+
+
+def cmd_systems(a):
+    items = http("GET", "/api/collections/systems/records?perPage=200", token=tok())["items"]
+    if a.json:
+        print(json.dumps(items, indent=2))
+        return
+    if not items:
+        print("(no systems)")
+    for s in items:
+        info = s.get("info") or {}
+        brief = {k: info[k] for k in ("h", "k", "m", "c", "t", "cpu", "mp", "dp", "v", "u", "bat", "os") if k in info}
+        print("%-20s %-8s %s:%s  id=%s  info=%s" % (s["name"], s["status"], s["host"], s["port"], s["id"],
+                                                     json.dumps(brief, separators=(",", ":"))))
+
+
+def cmd_stats(a):
+    s = find_system(a.system)
+    t = tok()
+    print("# system %s (%s) status=%s" % (s["name"], s["id"], s["status"]))
+    print("# info = %s" % json.dumps(s.get("info"), separators=(",", ":")))
+    # details collection (static host info) if present
+    try:
+        d = http("GET", "/api/collections/system_details/records?filter=" +
+                 urllib.parse.quote('system="%s"' % s["id"]), token=t)["items"]
+        for r in d:
+            print("# details = %s" % json.dumps(r, separators=(",", ":")))
+    except ApiError:
+        pass
+    flt = 'system="%s"' % s["id"]
+    if a.type:
+        flt += ' && type="%s"' % a.type
+    q = urllib.parse.urlencode({"filter": flt, "sort": "-created", "perPage": a.n})
+    items = http("GET", "/api/collections/system_stats/records?" + q, token=t)["items"]
+    if not items:
+        print("(no system_stats records yet)")
+    for r in items:
+        print("%s type=%s stats=%s" % (r["created"], r["type"],
+                                       json.dumps(r["stats"], separators=(",", ":"))))
+
+
+def cmd_delete(a):
+    s = find_system(a.system)
+    http("DELETE", "/api/collections/systems/records/" + s["id"], token=tok())
+    print("deleted %s (%s)" % (s["name"], s["id"]))
+
+
+def cmd_api(a):
+    body = json.loads(a.body) if a.body else None
+    print(json.dumps(http(a.method.upper(), a.path, body, token=tok()), indent=2))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("login").set_defaults(f=cmd_login)
+    sp.add_parser("pubkey").set_defaults(f=cmd_pubkey)
+    x = sp.add_parser("universal-token")
+    x.add_argument("--permanent", action="store_true")
+    x.add_argument("--disable", action="store_true")
+    x.add_argument("--token")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(f=cmd_universal_token)
+    x = sp.add_parser("add-system")
+    x.add_argument("--host", required=True)
+    x.add_argument("--port", default="45876")
+    x.add_argument("--name", required=True)
+    x.add_argument("--token", help="also register this per-system token (WebSocket mode)")
+    x.set_defaults(f=cmd_add_system)
+    x = sp.add_parser("system-token")
+    x.add_argument("system")
+    x.add_argument("-v", "--verbose", action="store_true")
+    x.set_defaults(f=cmd_system_token)
+    x = sp.add_parser("systems")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(f=cmd_systems)
+    x = sp.add_parser("stats")
+    x.add_argument("system")
+    x.add_argument("--type", default="")
+    x.add_argument("-n", type=int, default=1)
+    x.set_defaults(f=cmd_stats)
+    x = sp.add_parser("delete-system")
+    x.add_argument("system")
+    x.set_defaults(f=cmd_delete)
+    x = sp.add_parser("api")
+    x.add_argument("method")
+    x.add_argument("path")
+    x.add_argument("body", nargs="?")
+    x.set_defaults(f=cmd_api)
+    a = p.parse_args()
+    try:
+        a.f(a)
+    except ApiError as e:
+        print("error:", e, file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
