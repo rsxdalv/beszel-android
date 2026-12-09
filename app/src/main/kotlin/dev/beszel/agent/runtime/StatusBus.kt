@@ -13,6 +13,8 @@ data class LiveState(
     val notificationsBlocked: Boolean = false,
     /** A SLEEPY window is executing in this process. */
     val windowRunning: Boolean = false,
+    /** Counts finished windows in this process; bumping it makes the UI re-read the persisted result. */
+    val windowsFinished: Int = 0,
 )
 
 /** In-process observable holder: the service/worker publish, the activity listens. Listeners run on the publishing thread. */

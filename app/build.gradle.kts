@@ -31,6 +31,12 @@ android {
             it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
             it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
             it.maxHeapSize = "2g"
+            // --- app layer: real-hub end-to-end tests (RealHubE2ETest) run only when BESZEL_HUB_URL is set ---
+            listOf("BESZEL_HUB_URL", "BESZEL_HUB_ADMIN_EMAIL", "BESZEL_HUB_ADMIN_PASSWORD").forEach { k ->
+                // declared as an input so a change of the variable re-runs the tests instead of reusing a cached result
+                it.inputs.property("env.$k", System.getenv(k) ?: "")
+                System.getenv(k)?.let { v -> it.environment(k, v) }
+            }
         }
         // --- end collectors (Robolectric) ---
     }

@@ -64,7 +64,10 @@ class WindowRunner(private val graph: AppGraph, private val clock: () -> Long = 
     }
 
     private fun finish(w: StoredWindow, persist: Boolean = true): StoredWindow {
-        if (persist) graph.runState.saveWindow(w)
+        if (persist) {
+            graph.runState.saveWindow(w)
+            graph.bus.update { copy(windowsFinished = windowsFinished + 1) }
+        }
         return w
     }
 
