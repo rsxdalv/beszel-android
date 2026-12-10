@@ -30,7 +30,8 @@ Stored in `SharedPreferences` `beszel_agent_settings` (app-private; `allowBackup
 
 | Setting | Notes |
 |---|---|
-| hub URL | `http(s)://` or `ws(s)://`, checked with core's `AgentConfig.buildWebSocketUrl`. A base path is kept. A warning shows for non-https. |
+| hub URL | `http(s)://` or `ws(s)://`, checked with core's `AgentConfig.buildWebSocketUrl`. A base path is kept. A warning shows for non-https. An http URL with a public IP is refused unless the next setting is on; an http host name that resolves only to public addresses fails at connect time (core `LocalNetworkOnlyDns`). |
+| allow unencrypted connection to a public hub | default **off**, shown only for http/ws URLs. Off = an unencrypted hub must be on a local network or VPN (loopback, RFC1918, 100.64/10, link-local, fc00::/7), so the token is never sent in the clear over the internet. Maps to `AgentConfig.allowCleartextToPublicHosts`. |
 | token | non-empty, <= 64 chars, no whitespace. Password field in the UI (no personalized keyboard learning). |
 | hub public key | `ssh-ed25519 AAAA...` from the hub's "Add system" dialog; validated with core's `HubPublicKey.parseAuthorizedKeys` (wrong type / bad base64 / malformed blob -> specific message). |
 | mode | `ALWAYS_ON` / `SLEEPY` |
@@ -146,7 +147,8 @@ core's backoff (1 s .. 60 s, auth failures >= 30 s).
 | `WAKE_LOCK` | optional wake lock / WifiLock (WorkManager needs it too) |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | the "Battery optimization" button opens the system's direct exemption dialog. **Sideload only**: Google Play restricts this permission (lint `BatteryLife` is suppressed with that comment); a Play build should drop it and use `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`. The button falls back to that list if the dialog is unavailable. |
 
-Network security config permits cleartext (Beszel hubs are commonly `http://192.168.x.x:8090`); the UI warns for non-https URLs. TLS uses the
+Network security config permits cleartext (Beszel hubs are commonly `http://192.168.x.x:8090`); the UI warns for non-https URLs, and core
+only sends cleartext to local/VPN addresses unless the user explicitly allows a public one (section 2). TLS uses the
 system trust store (core's `caCertificatesPem` for private CAs is not exposed in the UI; user-installed CAs are not trusted by Android apps targeting 24+).
 
 ## 6. UI

@@ -400,8 +400,98 @@ class FakeHubAgentTest {
         try {
             await(what = "connected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
             hub.connections.first().sendRaw(ByteArray(5 * 1024 * 1024))
-            await(what = "dropped") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } }
+            await(15_000, what = "dropped") { agent.status.takeIf { it.state != ConnectionState.CONNECTED } } // 5 MiB over loopback can take a while on a loaded machine
             assertTrue(agent.status.lastError!!.contains("limit"), agent.status.lastError)
+        } finally { agent.stop() }
+    }
+
+    /** Fake DNS for the cleartext tests: maps names to addresses, the real resolver is never asked. */
+    private class FakeDns(private val map: Map<String, List<String>>) : okhttp3.Dns {
+        override fun lookup(hostname: String) = map[hostname]?.map { java.net.InetAddress.getByName(it) } ?: throw java.net.UnknownHostException(hostname)
+    }
+
+    private fun agentWithDns(url: String, dns: okhttp3.Dns, allowPublic: Boolean = false) =
+        BeszelAgent(cfg(url = url).copy(allowCleartextToPublicHosts = allowPublic), FakeStatsProvider()).also { a -> a.httpClientsFactory = { HttpClients(it, systemDns = dns) } }
+
+    /** Security review, finding 1: the token never goes unencrypted to a host name that resolves to public addresses. */
+    @Test fun cleartextHubNameResolvingToPublicAddressesGetsNoConnectionAndNoToken() {
+        val url = "http://hub.example:${hub.server.port}"
+        val r = agentWithDns(url, FakeDns(mapOf("hub.example" to listOf("203.0.113.5")))).runWindow(WindowOptions(maxDurationMs = 5_000))
+        assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+        assertTrue(r.error!!.contains("resolves only to public addresses") && r.error!!.contains("https"), r.error)
+        assertFalse(r.error!!.contains("UnknownHost"), "the message is meant for the user: ${r.error}")
+        assertEquals(0, hub.connectionCount)
+    }
+
+    @Test fun cleartextHubNameWithALocalAddressUsesOnlyThatAddress() {
+        val url = "http://hub.lan:${hub.server.port}"
+        // the public address comes first: without the filter OkHttp would try it first
+        val r = agentWithDns(url, FakeDns(mapOf("hub.lan" to listOf("203.0.113.5", "127.0.0.1"))))
+            .runWindow(WindowOptions(maxDurationMs = 10_000, lingerAfterLastRequestMs = 200))
+        assertEquals(WindowEnd.SERVED, r.end, r.toString())
+    }
+
+    @Test fun explicitlyAllowedCleartextPublicHubIsNotFiltered() {
+        val config = cfg().copy(allowCleartextToPublicHosts = true)
+        val dns = FakeDns(emptyMap())
+        val clients = HttpClients(config, systemDns = dns)
+        try {
+            assertTrue(clients.client.dns === dns, "no local-only filter")
+            assertNull(clients.client.proxy, "the system proxy setting applies again")
+        } finally { clients.shutdown() }
+        val restricted = HttpClients(cfg(), systemDns = dns)
+        try {
+            assertTrue(restricted.client.dns is dev.beszel.core.ws.LocalNetworkOnlyDns)
+            assertEquals(java.net.Proxy.NO_PROXY, restricted.client.proxy, "no proxy may carry a restricted cleartext connection elsewhere")
+        } finally { restricted.shutdown() }
+    }
+
+    /**
+     * Security review, finding 5: OkHttp 4 buffers a whole WebSocket message before the agent can check its size, so an
+     * unverified peer announcing a 64 MiB frame used to be able to make the agent hold it all. Now the socket stops after 1 MiB.
+     */
+    @Test fun unverifiedPeerCannotMakeOkHttpBufferAHugeMessage() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            var written = 0L
+            var writeFailed = false
+            val peer = thread(isDaemon = true) {
+                server.accept().use { s ->
+                    val input = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    val key = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }
+                        .first { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }.substringAfter(':').trim()
+                    val accept = java.util.Base64.getEncoder().encodeToString(
+                        java.security.MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()))
+                    val out = s.getOutputStream()
+                    out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray())
+                    val size = 64L shl 20
+                    out.write(byteArrayOf(0x82.toByte(), 127) + ByteArray(8) { (size ushr (56 - 8 * it)).toByte() }) // FIN+binary, 64-bit length
+                    val chunk = ByteArray(64 * 1024)
+                    try { while (written < size) { out.write(chunk); written += chunk.size } } catch (e: java.io.IOException) { writeFailed = true }
+                }
+            }
+            val r = BeszelAgent(cfg(url = "http://127.0.0.1:${server.localPort}", verifyTimeout = 20_000), FakeStatsProvider())
+                .runWindow(WindowOptions(maxDurationMs = 15_000))
+            peer.join(10_000)
+            assertEquals(WindowEnd.CONNECT_FAILED, r.end, r.toString())
+            assertTrue(r.error!!.contains("before proving its identity"), r.error)
+            assertTrue(writeFailed, "the agent closed the connection")
+            assertTrue(written < (16L shl 20), "peer got $written bytes in (1 MiB limit + socket buffers), not the announced 64 MiB")
+        }
+    }
+
+    /** The limit is lifted once the hub is verified: a 2 MiB message (below the 4 MiB message limit) is read, not fatal. */
+    @Test fun readLimitIsLiftedAfterVerification() {
+        hub.script = { HubScript().apply { dataRequests = 0; sendSideRequests = false } }
+        val agent = BeszelAgent(cfg(backoff = BackoffPolicy(60_000, 60_000, 1.0, 0.0, 60_000)), FakeStatsProvider())
+        agent.start()
+        try {
+            await(what = "connected") { agent.status.takeIf { it.state == ConnectionState.CONNECTED } }
+            val side = hub.connections.first()
+            side.sendRaw(ByteArray(2 * 1024 * 1024)) // decodes to a bare 0: not a request, ignored
+            side.sendRaw(FakeHub.hubRequest(dev.beszel.core.proto.Action.GET_DATA, 500L, data = { mapHeader(1); uint(0); uint(60_000) }))
+            assertNotNull(side.awaitMessage(10_000) { it[0L] == 500L }, "still connected and serving after 2 MiB")
+            assertEquals(ConnectionState.CONNECTED, agent.status.state)
+            assertEquals(1, hub.connectionCount)
         } finally { agent.stop() }
     }
 

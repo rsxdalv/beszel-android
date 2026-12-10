@@ -24,6 +24,7 @@ class SettingsStore(private val context: Context) {
         val d = AgentSettings()
         return AgentSettings(
             hubUrl = prefs.getString(K_URL, d.hubUrl) ?: d.hubUrl,
+            allowCleartextPublicHub = prefs.getBoolean(K_CLEARTEXT_PUBLIC, d.allowCleartextPublicHub),
             token = prefs.getString(K_TOKEN, d.token) ?: d.token,
             hubPublicKey = prefs.getString(K_KEY, d.hubPublicKey) ?: d.hubPublicKey,
             mode = runCatching { RunMode.valueOf(prefs.getString(K_MODE, d.mode.name) ?: d.mode.name) }.getOrDefault(d.mode),
@@ -44,6 +45,7 @@ class SettingsStore(private val context: Context) {
     fun save(s: AgentSettings) {
         prefs.edit()
             .putString(K_URL, s.hubUrl.trim())
+            .putBoolean(K_CLEARTEXT_PUBLIC, s.allowCleartextPublicHub)
             .putString(K_TOKEN, s.token.trim())
             .putString(K_KEY, s.hubPublicKey.trim())
             .putString(K_MODE, s.mode.name)
@@ -93,6 +95,7 @@ class SettingsStore(private val context: Context) {
         const val FILE = "beszel_agent_settings"
         private const val BROKEN_ANDROID_ID = "9774d56d682e549c"
         private const val K_URL = "hub_url"
+        private const val K_CLEARTEXT_PUBLIC = "allow_cleartext_public_hub"
         private const val K_TOKEN = "token"
         private const val K_KEY = "hub_key"
         private const val K_MODE = "mode"

@@ -110,6 +110,15 @@
                 android:inputType="textUri" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Shown only for http:// / ws:// URLs (MainActivity.updateCleartextWarning). -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchCleartextPublic"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/switch_cleartext_public"
+            android:visibility="gone" />
+
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilToken"
             android:layout_width="match_parent"

@@ -34,6 +34,9 @@ object SettingsValidator {
                 e[Field.HUB_URL] = "The URL must start with http://, https://, ws:// or wss://"
             } else try {
                 AgentConfig.buildWebSocketUrl(url)
+                if (!s.allowCleartextPublicHub && AgentConfig.isCleartextToPublicAddress(url)) {
+                    e[Field.HUB_URL] = "An http:// hub on a public address would get the token unencrypted. Use https://, or allow it below"
+                }
             } catch (ex: IllegalArgumentException) {
                 e[Field.HUB_URL] = "Not a valid URL: ${ex.message?.removePrefix("invalid hubUrl: ") ?: "unparsable"}"
             }

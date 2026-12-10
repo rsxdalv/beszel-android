@@ -46,6 +46,7 @@ class AgentFactory(private val graph: AppGraph) {
             fingerprintSeed = graph.settings.fingerprintSeed(),
             experimentalSshServer = if (s.mode == RunMode.ALWAYS_ON && s.sshEnabled) SshServerConfig(port = s.sshPort, peerFilter = peerFilter(s)) else null,
             logger = AndroidAgentLogger(redactor),
+            allowCleartextToPublicHosts = s.allowCleartextPublicHub,
         )
     }
 

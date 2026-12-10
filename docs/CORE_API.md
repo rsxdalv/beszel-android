@@ -8,7 +8,7 @@ Minimum supported hub: **0.19** (needs the `Details` struct; older hubs would no
 
 ```kotlin
 val config = AgentConfig(
-    hubUrl = "https://beszel.example.com",       // http(s) or ws(s); a base path is kept
+    hubUrl = "https://beszel.example.com",       // http(s) or ws(s); a base path is kept; http only to local networks (see 2.)
     token = "<registration token from the hub's Add System dialog>",
     hubPublicKeys = "ssh-ed25519 AAAA... ",       // the hub's KEY, authorized_keys text, one or more lines
     dataDir = File(filesDir, "beszel"),           // persists the fingerprint (and the SSH host key)
@@ -96,11 +96,22 @@ Blocks the calling thread (never the main thread), creates and releases its own 
 * **Cleartext and MITM**: `AgentConfig.isCleartext` is true for `http://`/`ws://` hubs; the app should warn. The hub's signature covers
   **only the token**, not the connection: it proves the peer knows the hub key's signature of *this token*, but it can be replayed
   by anyone who observed it, and over cleartext an attacker on the path can relay the whole session (and read the token, stats and
-  headers). Use https/wss for anything but a trusted LAN/VPN.
+  headers). Use https/wss for anything but a trusted LAN/VPN. (A real fix needs a fresh agent nonce in the signed challenge, which
+  is a Beszel protocol change.)
+* **Cleartext only to local networks** (unless `allowCleartextToPublicHosts = true`): an http/ws `hubUrl` whose host is a public IP
+  literal (any inet_aton form, e.g. `http://134744072/`) is refused by the `AgentConfig` constructor. For a host name, the
+  `OkHttpClient` resolves through `LocalNetworkOnlyDns`, which keeps only the addresses in `PeerFilter` local ranges (loopback,
+  RFC1918, 100.64/10 CGNAT/Tailscale, link-local, fc00::/7). A name with only public addresses fails before any connection with
+  `CONNECT_FAILED` "... resolves only to public addresses ...", so the token never leaves the device. The system proxy is bypassed
+  in this mode (a proxy would resolve the name itself). `AgentConfig.restrictCleartextToLocalNetworks` tells which mode applies.
 * **Input limits**: before verification a WebSocket message above 256 KiB is refused (close 1009, `CONNECT_FAILED` "hub sent a message of
   N bytes (limit L)"), after verification above 4 MiB (`LOST`); CBOR decoding is capped at 100 000 items (1 000 before verification)
-  and 64 levels. Caveat: OkHttp 4.12 has no frame-size option and buffers a whole message before our callback, so these limits bound
-  what the agent *does* with a message, not what a hostile peer can make OkHttp hold in memory.
+  and 64 levels. OkHttp 4.12 has no frame-size option and buffers a whole message before our callback, so the socket itself is also
+  capped: until the hub's signature verifies, at most 1 MiB is read from the connection (HTTP upgrade response, frames, anything);
+  past that the socket is closed (`CONNECT_FAILED` "hub sent more than ... bytes before proving its identity"). The cap is lifted
+  once verified. It is enforced by `ReadLimitedSocketFactory` on the plain TCP socket, which fully covers http/ws. With https/wss
+  OkHttp reads through the TLS socket, and Android's Conscrypt can read the underlying file descriptor directly, so the cap may not
+  apply there; the peer is then at least authenticated by its certificate.
 * Non-finite readings (NaN/Infinity) from the `StatsProvider` are sent as 0 so one bad sensor cannot make the hub reject the record.
 
 ## 3. SSH server (hub dials the phone) - EXPERIMENTAL
@@ -179,7 +190,7 @@ over the same connection; SSH with a foreign key never served.
 * SSH **client-initiated re-keying** is not supported (a second KEXINIT after authentication is answered with UNIMPLEMENTED, so the peer's
   re-key fails, and the connection is closed before the packet limit per key); the hub never re-keys on its short sessions, but a
   long-lived hub connection could in principle. Strict KEX (Terrapin) is implemented, see section 3.
-* OkHttp 4.12 buffers a WebSocket message before the size check (see Input limits).
+* With https/wss on Android the read cap before verification may be bypassed by Conscrypt (see Input limits).
 * SLEEPY flapping to `down` and 1 sample per window are hub-side facts.
 * `Info.Hostname` etc. (deprecated fields) are not sent; the hub shows details from `Details` only.
 * No GPU/containers/SMART/fans/services data by design (never faked).

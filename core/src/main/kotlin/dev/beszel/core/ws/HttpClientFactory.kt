@@ -19,7 +19,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /** Builds the per-agent OkHttp client and knows how to tear it down without leaving threads behind. */
-internal class HttpClients(config: AgentConfig) {
+internal class HttpClients(config: AgentConfig, systemDns: okhttp3.Dns = okhttp3.Dns.SYSTEM) {
     private val counter = AtomicInteger()
     // Own dispatcher executor: threads are named, daemon, and die 5 s after going idle / on shutdown().
     private val executor = ThreadPoolExecutor(
@@ -27,8 +27,12 @@ internal class HttpClients(config: AgentConfig) {
         ThreadFactory { r -> Thread(r, "beszel-http-${counter.incrementAndGet()}").apply { isDaemon = true } },
     )
 
+    /** Caps what an unverified hub can make OkHttp buffer; [WsSession] lifts it once the hub's signature checked out. */
+    val readLimit = ReadLimitedSocketFactory(MAX_BYTES_BEFORE_VERIFICATION)
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher(executor))
+        .socketFactory(readLimit)
         .connectTimeout(config.connectTimeoutMs, TimeUnit.MILLISECONDS)
         .readTimeout(config.connectTimeoutMs, TimeUnit.MILLISECONDS)
         .writeTimeout(config.connectTimeoutMs, TimeUnit.MILLISECONDS)
@@ -37,6 +41,14 @@ internal class HttpClients(config: AgentConfig) {
         // Never follow redirects: OkHttp would resend X-Token and the HUB_HEADERS secrets to wherever Location points.
         .followRedirects(false)
         .followSslRedirects(false)
+        .dns(systemDns)
+        .apply {
+            if (config.restrictCleartextToLocalNetworks) {
+                // Only local addresses may be dialled, and directly: an HTTP proxy would carry the token on to anywhere.
+                dns(LocalNetworkOnlyDns(systemDns))
+                proxy(java.net.Proxy.NO_PROXY)
+            }
+        }
         .apply {
             config.caCertificatesPem?.let { pem ->
                 val tm = trustManagerWith(pem)
@@ -71,6 +83,11 @@ internal class HttpClients(config: AgentConfig) {
             }
             override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers + custom.acceptedIssuers
         }
+    }
+
+    companion object {
+        /** Bytes a hub may send before it proved its identity (upgrade response + TLS + challenge are a few KiB). */
+        const val MAX_BYTES_BEFORE_VERIFICATION = 1L shl 20
     }
 
     private fun defaultTrustManager(ks: KeyStore?): X509TrustManager {

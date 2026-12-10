@@ -44,6 +44,15 @@ class SettingsTest {
         assertTrue(SettingsValidator.validate(valid { copy(hubUrl = "ssh://host") }).errors[Field.HUB_URL]!!.contains("http"))
     }
 
+    /** Security review, finding 1. */
+    @Test fun unencryptedHubOnAPublicAddressNeedsTheExplicitOverride() {
+        val err = SettingsValidator.validate(valid { copy(hubUrl = "http://203.0.113.5:8090") }).errors[Field.HUB_URL]
+        assertTrue(err, err!!.contains("https://"))
+        assertTrue(SettingsValidator.validate(valid { copy(hubUrl = "http://203.0.113.5:8090", allowCleartextPublicHub = true) }).ok)
+        assertTrue("LAN / VPN addresses need no override", SettingsValidator.validate(valid { copy(hubUrl = "http://100.101.102.103:8090") }).ok)
+        assertTrue("host names are checked when connecting", SettingsValidator.validate(valid { copy(hubUrl = "http://beszel.lan:8090") }).ok)
+    }
+
     @Test fun tokenErrorsNeverEchoTheToken() {
         assertTrue(Field.TOKEN in SettingsValidator.validate(valid { copy(token = "") }).errors)
         assertTrue(Field.TOKEN in SettingsValidator.validate(valid { copy(token = "   ") }).errors)
@@ -92,7 +101,7 @@ class SettingsTest {
         val store = SettingsStore(app())
         assertEquals(AgentSettings(), store.load())
         val s = AgentSettings(
-            hubUrl = "  https://h.example  ", token = " tok ", hubPublicKey = key, mode = RunMode.SLEEPY, enabled = true,
+            hubUrl = "  https://h.example  ", allowCleartextPublicHub = true, token = " tok ", hubPublicKey = key, mode = RunMode.SLEEPY, enabled = true,
             sleepyIntervalMin = 30, sleepyMaxWindowSec = 45, sleepyLingerSec = 5, keepCpuAwake = true, sshEnabled = true,
             sshPort = 2222, sshAllowAnyNetwork = true, startOnBoot = true, hubHeaders = "A: b", deviceName = "pixel",
         )

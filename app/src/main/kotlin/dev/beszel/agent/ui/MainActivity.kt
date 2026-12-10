@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchKeepAwake: MaterialSwitch
     private lateinit var switchSsh: MaterialSwitch
     private lateinit var switchSshAnyNetwork: MaterialSwitch
+    private lateinit var switchCleartextPublic: MaterialSwitch
     private lateinit var switchBoot: MaterialSwitch
     private lateinit var groupAlwaysOn: View
     private lateinit var groupSleepy: View
@@ -153,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         switchKeepAwake = findViewById(R.id.switchKeepAwake)
         switchSsh = findViewById(R.id.switchSsh)
         switchSshAnyNetwork = findViewById(R.id.switchSshAnyNetwork)
+        switchCleartextPublic = findViewById(R.id.switchCleartextPublic)
         switchBoot = findViewById(R.id.switchBoot)
         groupAlwaysOn = findViewById(R.id.groupAlwaysOn)
         groupSleepy = findViewById(R.id.groupSleepy)
@@ -206,6 +208,8 @@ class MainActivity : AppCompatActivity() {
         val u = etUrl.text.toString().trim().lowercase()
         val clear = u.startsWith("http://") || u.startsWith("ws://")
         tilUrl.helperText = getString(if (clear) R.string.warn_cleartext else R.string.helper_hub_url)
+        // The override only means something for an unencrypted URL; hidden otherwise (its stored value is kept).
+        switchCleartextPublic.visibility = if (clear) View.VISIBLE else View.GONE
     }
 
     // ---------------------------------------------------------------------------------------------- form <-> settings
@@ -216,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         programmatic = true
         try {
             etUrl.setText(s.hubUrl)
+            switchCleartextPublic.isChecked = s.allowCleartextPublicHub
             etToken.setText(s.token)
             etKey.setText(s.hubPublicKey)
             etName.setText(s.deviceName)
@@ -245,6 +250,7 @@ class MainActivity : AppCompatActivity() {
         val stored = g.settings.load()
         return stored.copy(
             hubUrl = etUrl.text.toString().trim(),
+            allowCleartextPublicHub = switchCleartextPublic.isChecked,
             token = etToken.text.toString().trim(),
             hubPublicKey = etKey.text.toString().trim(),
             deviceName = etName.text.toString().trim(),

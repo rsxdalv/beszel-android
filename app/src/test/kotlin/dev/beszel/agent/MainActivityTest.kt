@@ -182,10 +182,25 @@ class MainActivityTest {
 
     @Test fun cleartextUrlShowsAWarningHttpsDoesNot() {
         val a = launch()
+        val override = a.v<MaterialSwitch>(R.id.switchCleartextPublic)
         a.type(R.id.etUrl, "http://192.168.1.2:8090"); idle()
         assertTrue(a.findViewById<TextInputLayout>(R.id.tilUrl).helperText.toString().contains("not https"))
+        assertEquals("override offered for http", View.VISIBLE, override.visibility)
         a.type(R.id.etUrl, "https://beszel.example.com"); idle()
         assertFalse(a.findViewById<TextInputLayout>(R.id.tilUrl).helperText.toString().contains("not https"))
+        assertEquals("no override for https", View.GONE, override.visibility)
+    }
+
+    /** Security review, finding 1: an http hub on a public IP is refused until the user explicitly allows it. */
+    @Test fun httpHubOnAPublicAddressNeedsTheOverrideSwitch() {
+        val a = launch()
+        a.fillValid(); a.type(R.id.etUrl, "http://203.0.113.5:8090"); idle()
+        a.v<View>(R.id.btnSave).performClick(); idle()
+        assertTrue(a.err(R.id.tilUrl)!!.contains("https://"))
+        a.v<MaterialSwitch>(R.id.switchCleartextPublic).isChecked = true
+        a.v<View>(R.id.btnSave).performClick(); idle()
+        assertNull(a.err(R.id.tilUrl))
+        assertTrue(graph.settings.load().allowCleartextPublicHub)
     }
 
     @Test fun sleepyNumbersAreValidatedOnlyInSleepyMode() {

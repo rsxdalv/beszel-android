@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AgentConfigTest {
@@ -115,6 +116,34 @@ class AgentConfigTest {
         assertFalse(c("https://hub").isCleartext)
         assertFalse(c("wss://hub").isCleartext)
         assertFalse(c(null).isCleartext)
+    }
+
+    /** Security review, finding 1: an unencrypted hub must be on a local network unless explicitly allowed. */
+    @Test fun cleartextToAPublicIpLiteralIsRefusedUnlessAllowed() {
+        for (u in listOf("http://8.8.8.8:8090", "ws://203.0.113.5", "http://[2001:db8::1]:8090"))
+            assertTrue(AgentConfig.isCleartextToPublicAddress(u), u)
+        // Short/odd numeric hosts are not hosts to java.net.URI at all, so they never get as far as OkHttp.
+        for (u in listOf("http://8.134744072/", "http://999.1.1.1/"))
+            assertFailsWith<IllegalArgumentException>(u) { AgentConfig(hubUrl = u, token = "tok", hubPublicKeys = key) }
+        for (u in listOf("http://192.168.1.2:8090", "http://10.0.0.5", "http://100.101.102.103:8090", "http://127.1:8090", "http://[fd7a:115c:a1e0::1]:8090",
+            "https://8.8.8.8", "wss://203.0.113.5", "http://hub.example.com" /* names are checked when connecting */, "http://localhost:8090"))
+            assertFalse(AgentConfig.isCleartextToPublicAddress(u), u)
+        val e = assertFailsWith<IllegalArgumentException> { AgentConfig(hubUrl = "http://8.8.8.8:8090", token = "tok", hubPublicKeys = key) }
+        assertTrue(e.message!!.contains("https"), e.message)
+        val allowed = AgentConfig(hubUrl = "http://8.8.8.8:8090", token = "tok", hubPublicKeys = key, allowCleartextToPublicHosts = true)
+        assertFalse(allowed.restrictCleartextToLocalNetworks)
+        assertTrue(AgentConfig(hubUrl = "http://hub.lan:8090", token = "tok", hubPublicKeys = key).restrictCleartextToLocalNetworks)
+        assertFalse(AgentConfig(hubUrl = "https://hub.example.com", token = "tok", hubPublicKeys = key).restrictCleartextToLocalNetworks)
+    }
+
+    /** OkHttp dials digit-and-dot hosts directly, parsed like InetAddress.getByName: the check must agree on every form. */
+    @Test fun ipLiteralParsingMatchesInetAddressWithoutDns() {
+        // inet_aton forms (what the system resolver makes of a digits-and-dots name), never looked up in DNS
+        for ((h, expected) in listOf("8.8.8.8" to "8.8.8.8", "127.1" to "127.0.0.1", "8.526344" to "8.8.8.8", "134744072" to "8.8.8.8", "10.65535" to "10.0.255.255",
+            "3232235777" to "192.168.1.1", "0" to "0.0.0.0", "255.255.255.255" to "255.255.255.255", "2001:db8::1" to "2001:db8::1", "[fd00::1]" to "fd00::1"))
+            assertEquals(java.net.InetAddress.getByName(if (expected.contains(':')) "[$expected]" else expected), AgentConfig.ipLiteral(h), h)
+        for (h in listOf("256.1.1.1", "1.2.3.4.5", "1..2", "99999999999", "1.2.3.256")) assertNull(AgentConfig.ipLiteral(h), h)
+        assertFalse(AgentConfig.looksLikeIpLiteral("hub.example.com")); assertTrue(AgentConfig.looksLikeIpLiteral("8.526344"))
     }
 
     /** Regression: a bad PEM only blew up later inside runWindow(). */

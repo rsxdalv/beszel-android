@@ -6,8 +6,8 @@ Reference: a REAL Beszel v0.21.2 hub (and Go agent) built from source by `tools/
 ## Ran and passed
 | Check | Result |
 |---|---|
-| `:core:test` (hermetic + real hub, hub on 127.0.0.1:8090) | 130 tests, 0 failures, 1 skipped (soak, below); re-run after the SSH hardening below |
-| `:app:testDebugUnitTest` (Robolectric, incl. 2 real-hub end-to-end tests) | 189 tests, 0 failures, 0 skipped; re-run after the hardening below |
+| `:core:test` (hermetic + real hub, hub on 127.0.0.1:8090) | 137 tests, 0 failures, 1 skipped (soak, below); re-run after the hardening below |
+| `:app:testDebugUnitTest` (Robolectric, incl. 2 real-hub end-to-end tests) | 192 tests, 0 failures, 0 skipped; re-run after the hardening below |
 | Real-hub soak, ALWAYS_ON, 3.5 min (`BESZEL_SOAK=1`, `RealHubSoakTest`) | hub status `up` in all 105 samples, 4 hub polls answered, 4 stats rows stored, 1 connection / 0 reconnects |
 | Real hub <-> our WebSocket agent | registers, `up`, details + stats stored with expected values; wrong hub key / wrong token / fingerprint mismatch rejected; wss with a private CA served |
 | Real hub <-> our SSH server (hub dials JVM listener) | `up`, `ct=1`, second poll over same connection; foreign key never served |
@@ -19,6 +19,7 @@ Reference: a REAL Beszel v0.21.2 hub (and Go agent) built from source by `tools/
 | Independent security review of `:core` | 6 defects confirmed (SSH pre-auth lockout, secret leakage via error text, redirect credential forwarding, unbounded pre-auth decode, bad-CA wedging windows, cleartext caveat) - all fixed with regression tests; hub-verification and SSH state machine found sound |
 | Real Go agent + Python reference agent against the hub (chapter A harness) | `tools/smoke-real-agent.sh` -> SMOKE OK |
 | SSH hardening (second security review: pending-slot lockout, all-interfaces listener, strict KEX/Terrapin, header field) | regression tests for each; each fix was broken on purpose once and its test failed; real hub v0.21.2 (x/crypto v0.59) still dials the SSH server (`RealHubSshTest`, 5 reruns green) |
+| Cleartext only to local networks, read cap before verification (security review findings 1, 5) | public IP literals refused at config time (all inet_aton forms, parser checked against `InetAddress`); a cleartext host name resolving only to public addresses makes no connection and sends no token; a mixed answer connects only to the local address; a raw socket announcing a 64 MiB frame before verification is cut off at 1 MiB; the cap is lifted after verification. Each guard was removed once and its test failed |
 | SSH strict KEX against an independent client | Go `golang.org/x/crypto/ssh` v0.61 negotiates strict KEX and serves 3 sessions over one connection; it fails against a build that skips the sequence reset (so strict mode was really in effect); x/crypto v0.16 (no strict KEX) still works |
 
 Known test flakiness: two timing-sensitive hermetic tests failed intermittently when core and app suites ran in parallel on 4 cores
@@ -38,4 +39,6 @@ The hub marks a system `down` ~5 s after a disconnect, so a sleepy phone shows `
 Status alerts can fire ~65 s after a close; disable the "Status" alert for the phone or accept the notifications.
 
 ## Release signing
-`dist/beszel-agent-0.1.0.apk` is signed with a self-signed 4096-bit RSA key generated in the build sandbox (`keystore/`, git-ignored, not shipped). Re-sign with your own key for updates.
+APKs are no longer committed. Releases are signed by `.github/workflows/release.yml` with the owner's key from repository secrets
+(`docs/RELEASING.md`). The workflow was dry-run locally with a test keystore (tag check, missing-secret failure, signing, `apksigner verify`
+v2, versionCode 2 / versionName 0.2.0); its first real run on GitHub is the actual test. The old 0.1.0 APK used a throwaway sandbox key.

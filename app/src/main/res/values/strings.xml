@@ -30,7 +30,8 @@
     <string name="helper_device_name">Overrides the name Android reports. Letters, digits, . _ -</string>
     <string name="hint_headers">Extra hub headers (optional)</string>
     <string name="helper_headers">One \"Name: value\" per line, e.g. for Cloudflare Access</string>
-    <string name="warn_cleartext">This URL is not https: the token travels unencrypted. Fine on a trusted LAN or VPN.</string>
+    <string name="warn_cleartext">This URL is not https: the token travels unencrypted. Only allowed to a local network or VPN address unless you allow public addresses below.</string>
+    <string name="switch_cleartext_public">Allow unencrypted (http) connection to a public address. Anyone on the way can read the token and pose as this phone.</string>
 
     <string name="switch_keep_awake">Keep CPU awake (partial wake lock + Wi-Fi lock)</string>
     <string name="help_keep_awake">Off by default. Increases battery use; Android ignores wake locks in Doze unless battery optimization is off for this app.</string>

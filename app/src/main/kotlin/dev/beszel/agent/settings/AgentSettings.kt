@@ -11,6 +11,11 @@ enum class RunMode { ALWAYS_ON, SLEEPY }
  */
 data class AgentSettings(
     val hubUrl: String = "",
+    /**
+     * Allow an unencrypted (`http://`) hub outside local networks/VPNs. Off by default: the token and the hub's replayable
+     * signature would cross the internet in clear text (see AgentConfig.allowCleartextToPublicHosts).
+     */
+    val allowCleartextPublicHub: Boolean = false,
     val token: String = "",
     /** The hub's public key (`ssh-ed25519 AAAA...`) from the hub's "Add system" dialog. */
     val hubPublicKey: String = "",

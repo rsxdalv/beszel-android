@@ -57,6 +57,12 @@ class AgentFactoryTest {
         assertEquals(dev.beszel.core.PeerFilter.ANY, graph.agentFactory.config(s.copy(sshAllowAnyNetwork = true)).experimentalSshServer!!.peerFilter)
     }
 
+    @Test fun cleartextOverrideIsPassedToCore() {
+        val s = hubSettings(hub, RunMode.ALWAYS_ON)
+        assertTrue("FakeHub is http on loopback: restricted to local networks", graph.agentFactory.config(s).restrictCleartextToLocalNetworks)
+        assertTrue(graph.agentFactory.config(s.copy(allowCleartextPublicHub = true)).allowCleartextToPublicHosts)
+    }
+
     @Test fun sshIsAlwaysOnOnly() {
         val s = hubSettings(hub, RunMode.SLEEPY) { copy(sshEnabled = true) }
         assertNull(graph.agentFactory.config(s).experimentalSshServer)
