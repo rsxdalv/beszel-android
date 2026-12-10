@@ -1,0 +1,91 @@
+name: Release
+
+# Push a tag "v<versionName>" (e.g. v0.2.0) to build, sign and publish the APK as a GitHub release.
+# Needs the repository secrets described in docs/RELEASING.md; without them the job fails instead of
+# publishing an unsigned or throwaway-signed APK.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # create the release
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release   # optional: add required reviewers to this environment in the repo settings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true   # never let a release build write the shared cache
+
+      - name: Check the tag matches versionName
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          name=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          if [ "v$name" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match versionName $name in app/build.gradle.kts"; exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Write the signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::secret ANDROID_${v} is not set (see docs/RELEASING.md)"; exit 1; fi
+          done
+          mkdir -p keystore
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
+          {
+            echo "storeFile=release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore/keystore.properties
+
+      - name: Test and build
+        run: ./gradlew --no-daemon :core:test :core:animalsnifferMain :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+
+      - name: Verify the signature and package
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || { echo "::error::no signed APK (was the keystore picked up?)"; ls -R app/build/outputs/apk; exit 1; }
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$apk"
+          mkdir dist
+          cp "$apk" "dist/beszel-agent-$VERSION.apk"
+          (cd dist && sha256sum "beszel-agent-$VERSION.apk" > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -rf keystore
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          gh release create "$TAG" dist/* --verify-tag --title "Beszel Android Agent $VERSION" --generate-notes
