@@ -18,6 +18,13 @@ data class SshStatus(
     /** Authenticated hub connections currently open. */
     val activeConnections: Int = 0,
     val lastError: String? = null,
+    /**
+     * Connections closed unanswered because [SshServerConfig.peerFilter] refused the peer (since the listener started).
+     * Published at most once per second, so during a burst the latest count can show only with the next status change.
+     */
+    val refusedPeers: Int = 0,
+    /** Address of the most recently refused peer, so a user can tell their own hub from internet noise. */
+    val lastRefusedPeer: String? = null,
 )
 
 /** Immutable snapshot of what the agent is doing; delivered to [AgentListener] and available via [BeszelAgent.status]. */

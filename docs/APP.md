@@ -30,16 +30,18 @@ Stored in `SharedPreferences` `beszel_agent_settings` (app-private; `allowBackup
 
 | Setting | Notes |
 |---|---|
-| hub URL | `http(s)://` or `ws(s)://`, checked with core's `AgentConfig.buildWebSocketUrl`. A base path is kept. A warning shows for non-https. |
-| token | non-empty, <= 64 chars, no whitespace. Password field in the UI. |
+| hub URL | `http(s)://` or `ws(s)://`, checked with core's `AgentConfig.buildWebSocketUrl`. A base path is kept. A warning shows for non-https. An http URL with a public IP is refused unless the next setting is on; an http host name that resolves only to public addresses fails at connect time (core `LocalNetworkOnlyDns`). |
+| allow unencrypted connection to a public hub | default **off**, shown only for http/ws URLs. Off = an unencrypted hub must be on a local network or VPN (loopback, RFC1918, 100.64/10, link-local, fc00::/7), so the token is never sent in the clear over the internet. Maps to `AgentConfig.allowCleartextToPublicHosts`. |
+| token | non-empty, <= 64 chars, no whitespace. Password field in the UI (no personalized keyboard learning). |
 | hub public key | `ssh-ed25519 AAAA...` from the hub's "Add system" dialog; validated with core's `HubPublicKey.parseAuthorizedKeys` (wrong type / bad base64 / malformed blob -> specific message). |
 | mode | `ALWAYS_ON` / `SLEEPY` |
 | SLEEPY interval | 5, 10 (chained, approximate), 15, 30, 60, 120, 360 min (section 4) |
 | SLEEPY max window / linger | 10..300 s (default 90) / 0..30 s (default 3) |
 | keep CPU awake | default off; partial wake lock + WifiLock while ALWAYS_ON runs |
 | experimental SSH listener + port | ALWAYS_ON only, port 1024..65535 (default 45876), labelled experimental/unverified |
+| SSH: accept connections from any network | default **off**: the listener only answers peers on a local network or VPN and never a connection that arrived over mobile data (`AndroidPeerFilter`, section 3). On = any peer, including the internet. |
 | start on boot | see section 3/4 |
-| extra hub headers | `Name: value` per line/comma (core's `HUB_HEADERS` parser; the value is treated as a secret) |
+| extra hub headers | `Name: value` per line/comma (core's `HUB_HEADERS` parser; the value is treated as a secret): masked like the token with a reveal toggle, no personalized keyboard learning |
 | device name | optional override of the name the hub shows: it replaces `DeviceInfo.hostname` (`NamedStatsProvider`) and is sent as `systemName`; `[A-Za-z0-9._-]{1,63}` |
 
 Validation errors are per field and **never echo the token or header values**. The Save button validates; invalid input is not persisted.
@@ -54,7 +56,8 @@ build) the id differs and the hub will reject the token until you delete the sys
 Keystore key could not require user presence, which leaves root/physical access as the only attacker the encryption would have to stop,
 and AndroidKeyStore cannot be unit-tested in Robolectric. The token is never logged (`AndroidAgentLogger` redacts the token and header
 values from every message and exception text and prints no stack trace below ERROR), never in a notification, never in diagnostics, and
-never in an error message (tests assert each).
+never in an error message (tests assert each). The settings screen sets `FLAG_SECURE`, so the form (and a revealed secret) never shows up
+in screenshots, screen recordings or the recents thumbnail; the trade-off is that the user cannot screenshot the screen either.
 
 ## 3. ALWAYS_ON (exact semantics)
 `AgentService` (foreground, type `specialUse`) owns one `BeszelAgent` in `start()` mode: one WebSocket to the hub, reconnect forever with
@@ -86,8 +89,14 @@ core's backoff (1 s .. 60 s, auth failures >= 30 s).
   is not one of the types Android 15 forbids from boot receivers.
 * **Foreground service type**: Android 14 requires a declared type; there is no type for a monitoring agent, so `specialUse` with
   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` explaining it (manifest) plus `FOREGROUND_SERVICE_SPECIAL_USE`. `specialUse` apps cannot go on Google Play without review.
-* **Experimental SSH listener**: `SshServerConfig(port)` passed to core; lives and dies with the service; status shown in the status card.
+* **Experimental SSH listener**: `SshServerConfig(port, peerFilter)` passed to core; lives and dies with the service; status shown in the status card.
   Verified against a JVM, not on Android; carrier NAT usually makes a phone unreachable. WebSocket is the supported transport.
+  The socket binds every interface, so who gets an answer is decided per connection before any SSH byte: by default `AndroidPeerFilter`
+  accepts a peer only if its address is local (core's `PeerFilter.LOCAL_NETWORKS`: loopback, RFC 1918, 100.64/10, link-local, fc00::/7)
+  **and** the connection did not arrive on a cellular network (the local address belongs to a network with `TRANSPORT_CELLULAR` and no
+  `TRANSPORT_VPN`). The cellular check exists because carrier-grade NAT puts other subscribers in 100.64/10 or 10/8. A VPN over mobile data
+  (Tailscale, WireGuard) is accepted; interfaces Android does not report as a network (hotspot, USB tethering) count as local links.
+  The "any network" setting switches to `PeerFilter.ANY`. Refused peers are counted, and the status card shows the count and the last address.
 
 ## 4. SLEEPY (exact semantics)
 **Between windows nothing of this app is resident**: no service, no foreground notification, no wake lock, no network callback, no thread
@@ -138,7 +147,8 @@ core's backoff (1 s .. 60 s, auth failures >= 30 s).
 | `WAKE_LOCK` | optional wake lock / WifiLock (WorkManager needs it too) |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | the "Battery optimization" button opens the system's direct exemption dialog. **Sideload only**: Google Play restricts this permission (lint `BatteryLife` is suppressed with that comment); a Play build should drop it and use `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`. The button falls back to that list if the dialog is unavailable. |
 
-Network security config permits cleartext (Beszel hubs are commonly `http://192.168.x.x:8090`); the UI warns for non-https URLs. TLS uses the
+Network security config permits cleartext (Beszel hubs are commonly `http://192.168.x.x:8090`); the UI warns for non-https URLs, and core
+only sends cleartext to local/VPN addresses unless the user explicitly allows a public one (section 2). TLS uses the
 system trust store (core's `caCertificatesPem` for private CAs is not exposed in the UI; user-installed CAs are not trusted by Android apps targeting 24+).
 
 ## 6. UI
@@ -189,5 +199,6 @@ BESZEL_HUB_URL=http://127.0.0.1:18091 ./gradlew --no-daemon :app:testDebugUnitTe
 3. The notification's look, channel behaviour, the permission dialog, the battery-exemption dialog, all layouts/dark mode on real screens (only inflated and exercised under Robolectric).
 4. Real collector values (Robolectric reads the host's `/proc`): what a phone's sysfs/proc really allows is per COLLECTORS.md.
 5. WifiLock mode semantics, wake lock effectiveness, `NetworkCallback` timing on real connectivity changes, IPv6, captive portals, VPN switching.
-6. The SSH listener on Android; private-CA https hubs; battery drain numbers.
+6. The SSH listener on Android, including whether `AndroidPeerFilter` sees the same local address `ConnectivityManager` reports on real
+   devices (dual-stack sockets, VPN apps, hotspot); private-CA https hubs; battery drain numbers.
 7. Adaptive icon rendering (vector drawables compile and lint cleanly).

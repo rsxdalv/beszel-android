@@ -70,6 +70,8 @@ internal class WsSession(
     /** The SSH port reported to the hub on registration (the port actually bound, not 0); null = not listening. */
     private val sshPort: () -> Int? = { null },
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Called once the hub's signature checked out (lifts the pre-verification read limit of [HttpClients]). */
+    private val onVerified: () -> Unit = {},
 ) {
     private val log = config.safeLogger
     private val done = CountDownLatch(1)
@@ -180,6 +182,7 @@ internal class WsSession(
         }
         val needSysInfo = m.boolAt(1) ?: false
         verified = true
+        onVerified()
         host.onState(ConnectionState.CONNECTED)
         val reply = if (needSysInfo) {
             Reply.Fingerprint(
@@ -256,6 +259,7 @@ internal class WsSession(
                 hint != null -> finish(hint.first, hint.second)
                 code == 401 || code == 403 -> finish(SessionOutcome.Kind.AUTH_FAILED, "hub rejected the token (HTTP $code)")
                 code == 400 -> finish(SessionOutcome.Kind.AUTH_FAILED, "hub rejected the request (HTTP 400): bad token or headers")
+                t is CleartextRefusedException -> finish(SessionOutcome.Kind.CONNECT_FAILED, t.message ?: "unencrypted hub on a public address refused")
                 code != null && code in 300..399 -> finish(SessionOutcome.Kind.CONNECT_FAILED, "hub answered with a redirect (HTTP $code); redirects are not followed so the token is never sent to another address - configure the final hub URL")
                 code != null -> finish(SessionOutcome.Kind.CONNECT_FAILED, "unexpected HTTP $code from hub (is the URL a Beszel hub?)")
                 else -> finish(

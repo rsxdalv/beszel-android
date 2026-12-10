@@ -47,7 +47,8 @@ data class BackoffPolicy(
 
 /**
  * EXPERIMENTAL: hub -> agent SSH server (the hub dials this device, like for a normal Beszel agent on :45876).
- * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised. Verified against a real hub on a JVM;
+ * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised, and by default only peers on a local
+ * network or VPN may connect at all ([peerFilter]). Verified against a real hub on a JVM;
  * NOT verified on a real Android device (see docs/CORE_API.md). Needs the phone to be reachable from the hub.
  * The host key is persisted in `dataDir/ssh_host_key` when [AgentConfig.dataDir] is set, otherwise generated per start.
  */
@@ -60,11 +61,23 @@ data class SshServerConfig(
     val idleTimeoutMs: Long = 70_000,
     /** Authenticated (hub) connections at once; a further one is disconnected after authenticating. A hub keeps a single one. */
     val maxConnections: Int = 4,
-    /** Peers still in the handshake/authentication at once; further ones are closed at once. Independent of [maxConnections]. */
-    val maxUnauthenticated: Int = 2,
+    /**
+     * Peers still in the handshake/authentication at once. Independent of [maxConnections]. When the budget is full, a
+     * newcomer takes the slot of the oldest pending peer of the address that holds the most slots, if that address holds
+     * more than the newcomer's; otherwise the newcomer is closed at once. So idle connections cannot lock the hub out.
+     */
+    val maxUnauthenticated: Int = 8,
+    /** Pending (unauthenticated) connections one address may hold; an IPv6 /64 counts as one address. */
+    val maxUnauthenticatedPerAddress: Int = 2,
     /** Absolute time from accept to successful authentication (not per read), so slow-drip peers cannot hold a slot. */
     val loginTimeoutMs: Long = 30_000,
-)
+    /** Which peers may connect at all, checked before any SSH traffic. Default: local networks and VPNs only. */
+    val peerFilter: PeerFilter = PeerFilter.LOCAL_NETWORKS,
+) {
+    init {
+        require(maxConnections >= 1 && maxUnauthenticated >= 1 && maxUnauthenticatedPerAddress >= 1) { "SSH connection limits must be >= 1" }
+    }
+}
 
 /**
  * Everything the agent needs. Mirrors the real agent's environment variables:
@@ -98,6 +111,13 @@ data class AgentConfig(
     val backoff: BackoffPolicy = BackoffPolicy(),
     val experimentalSshServer: SshServerConfig? = null,
     val logger: AgentLogger = AgentLogger.NONE,
+    /**
+     * Over `http://` / `ws://` the token, the hub's (replayable) signature and all data cross the network in clear text.
+     * By default such a hub may only be on a local network or VPN: an IP-literal URL must be a local address (checked
+     * here) and a host name must resolve to one (checked when connecting; only its local addresses are used and no HTTP
+     * proxy is involved). `true` lifts the restriction, for a hub that is only reachable unencrypted over the internet.
+     */
+    val allowCleartextToPublicHosts: Boolean = false,
 ) {
     /** Parsed hub keys; throws [dev.beszel.core.crypto.HubKeyException] at construction if unusable. */
     val parsedHubKeys: List<HubPublicKey> = HubPublicKey.parseAuthorizedKeys(hubPublicKeys)
@@ -122,6 +142,11 @@ data class AgentConfig(
             require(value.all { it == '\t' || it.code in 32..126 }) { "hubHeaders entry ${i + 1} ('$name'): the value contains control or non-ASCII characters" }
         }
         require(isSupportedAgentVersion(agentVersion)) { "agentVersion must be semver >= 0.13.0, got '$agentVersion'" }
+        if (hubUrl != null && !allowCleartextToPublicHosts) {
+            require(!isCleartextToPublicAddress(hubUrl)) {
+                "hubUrl is unencrypted (http/ws) and points to a public address: the token would cross the internet in clear text; use https/wss"
+            }
+        }
         require(connectTimeoutMs > 0 && pingIntervalMs >= 0 && verifyTimeoutMs > 0)
         caCertificatesPem?.let { pem ->
             val certs = try { CertificateFactory.getInstance("X.509").generateCertificates(ByteArrayInputStream(pem.toByteArray())) } catch (e: CertificateException) { emptyList() }
@@ -131,6 +156,9 @@ data class AgentConfig(
 
     /** True when the hub connection is not encrypted (`http://` / `ws://`): token and data cross the network in clear text. */
     val isCleartext: Boolean = webSocketUrl?.startsWith("ws://") ?: false
+
+    /** Cleartext and not explicitly allowed to leave the local network: host names may only resolve to local addresses. */
+    val restrictCleartextToLocalNetworks: Boolean = isCleartext && !allowCleartextToPublicHosts
 
     /** Replaces the token and every header value in [text] with `***`; applied to everything that reaches logs, status and results. */
     fun scrub(text: String?): String {
@@ -155,7 +183,8 @@ data class AgentConfig(
     /** Never prints the token or header values. */
     override fun toString(): String =
         "AgentConfig(hubUrl=${hubUrl?.replace(Regex("//[^/@]*@"), "//***@")}, token=<redacted>, hubHeaders=${hubHeaders.map { it.first }} (values redacted), " +
-            "agentVersion=$agentVersion, dataDir=$dataDir, systemName=$systemName, experimentalSshServer=$experimentalSshServer)"
+            "agentVersion=$agentVersion, dataDir=$dataDir, systemName=$systemName, experimentalSshServer=$experimentalSshServer, " +
+            "allowCleartextToPublicHosts=$allowCleartextToPublicHosts)"
 
     companion object {
         /** Beszel protocol version this library implements. */
@@ -171,6 +200,52 @@ data class AgentConfig(
             val major = maj.toLongOrNull() ?: return false
             val minor = min.toLongOrNull() ?: return false
             return major > 0 || minor >= 13
+        }
+
+        /**
+         * True if [hubUrl] is unencrypted (`http`/`ws`) AND its host is an IP literal outside local networks/VPNs
+         * ([PeerFilter.isLocalNetworkAddress]). Host names are not resolved here (no network access); they are checked
+         * when connecting. False for anything unparsable (that is reported elsewhere).
+         */
+        fun isCleartextToPublicAddress(hubUrl: String): Boolean {
+            val uri = try { URI(hubUrl.trim()) } catch (e: Exception) { return false }
+            if (uri.scheme?.lowercase() !in setOf("http", "ws")) return false
+            val host = uri.host ?: return false
+            if (!looksLikeIpLiteral(host)) return false
+            val literal = ipLiteral(host) ?: return true // OkHttp would take it as an address we cannot vouch for
+            return !PeerFilter.isLocalNetworkAddress(literal)
+        }
+
+        /**
+         * Hosts OkHttp connects to directly, without asking its Dns (its `canParseAsIpAddress`): digits and dots only,
+         * or anything with a colon (IPv6).
+         */
+        internal fun looksLikeIpLiteral(host: String): Boolean {
+            val h = host.removePrefix("[").removeSuffix("]")
+            return h.isNotEmpty() && (h.all { it.isDigit() || it == '.' } || h.contains(':'))
+        }
+
+        /**
+         * The address of an IP-literal host, never with a DNS lookup. Digits-and-dots hosts are read the way the C
+         * resolver (inet_aton) reads them, short forms included ("127.1", "8.526344" = 8.8.8.8), which is the widest
+         * reading anything below OkHttp could apply. Null if [host] is not a valid literal.
+         */
+        internal fun ipLiteral(host: String): java.net.InetAddress? {
+            val h = host.removePrefix("[").removeSuffix("]")
+            if (h.contains(':')) {
+                if (!h.all { it.isLetterOrDigit() || it == ':' || it == '.' || it == '%' }) return null
+                return try { java.net.InetAddress.getByName("[$h]") } catch (e: Exception) { null } // bracketed: parsed, never resolved
+            }
+            val parts = h.split('.')
+            if (parts.size !in 1..4 || parts.any { it.isEmpty() || it.length > 10 || !it.all(Char::isDigit) }) return null
+            val nums = parts.map { it.toLong() }
+            if (nums.dropLast(1).any { it > 255 }) return null
+            val lastBytes = 4 - (nums.size - 1)
+            if (nums.last() >= (1L shl (8 * lastBytes))) return null
+            val b = ByteArray(4)
+            nums.dropLast(1).forEachIndexed { i, v -> b[i] = v.toByte() }
+            for (i in 0 until lastBytes) b[3 - i] = (nums.last() ushr (8 * i)).toByte()
+            return java.net.InetAddress.getByAddress(b)
         }
 
         /** Same transformation as the Go agent: https -> wss, http -> ws, path = join(base path, "api/beszel/agent-connect"). */

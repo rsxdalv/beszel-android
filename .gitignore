@@ -8,3 +8,4 @@ tools/work/
 keystore/*.jks
 keystore/*.properties
 .claude/
+dist/

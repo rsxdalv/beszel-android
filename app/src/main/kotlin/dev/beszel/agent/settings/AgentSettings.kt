@@ -11,6 +11,11 @@ enum class RunMode { ALWAYS_ON, SLEEPY }
  */
 data class AgentSettings(
     val hubUrl: String = "",
+    /**
+     * Allow an unencrypted (`http://`) hub outside local networks/VPNs. Off by default: the token and the hub's replayable
+     * signature would cross the internet in clear text (see AgentConfig.allowCleartextToPublicHosts).
+     */
+    val allowCleartextPublicHub: Boolean = false,
     val token: String = "",
     /** The hub's public key (`ssh-ed25519 AAAA...`) from the hub's "Add system" dialog. */
     val hubPublicKey: String = "",
@@ -27,6 +32,11 @@ data class AgentSettings(
     val keepCpuAwake: Boolean = false,
     val sshEnabled: Boolean = false,
     val sshPort: Int = DEFAULT_SSH_PORT,
+    /**
+     * Let the SSH listener answer peers outside local networks and VPNs, including over mobile data. Off by default:
+     * the listener binds every interface, and on mobile data it can be reachable from the internet (see AndroidPeerFilter).
+     */
+    val sshAllowAnyNetwork: Boolean = false,
 
     // both
     val startOnBoot: Boolean = false,
