@@ -81,7 +81,7 @@ jobs:
     timeout-minutes: 30
     steps:
       # Secrets (Settings > Secrets and variables > Actions) are scoped to the two steps that need them, not the whole job.
-      # If they are not configured the job does nothing.
+      # If they are not configured the job does nothing on main, and fails on a version tag (a tag must publish a signed APK).
       - name: Check signing secrets
         id: gate
         env:
@@ -89,8 +89,12 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            if [ "$IS_TAG" = "true" ]; then
+              echo "::error::signing secrets are not configured; a version tag cannot be released (see docs/RELEASING.md)"; exit 1
+            fi
             echo "Signing secrets not configured: skipping the release build." >> "$GITHUB_STEP_SUMMARY"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -101,6 +105,16 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         with:
           persist-credentials: false
+
+      - name: Check the tag matches versionName
+        if: steps.gate.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          name=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          if [ "v$name" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match versionName $name in app/build.gradle.kts"; exit 1
+          fi
 
       - uses: actions/setup-java@v4
         if: steps.gate.outputs.run == 'true'
@@ -164,3 +178,31 @@ jobs:
       - name: Remove keystore
         if: always() && steps.gate.outputs.run == 'true'
         run: rm -rf keystore
+
+  publish:
+    name: Publish GitHub release
+    needs: release
+    # Only for version tags. A separate job so that only this one, which runs no project code, can write to the repo.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beszel-agent-release-apk
+          path: artifact
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir dist
+          cp artifact/app-release.apk "dist/beszel-agent-$version.apk"
+          (cd dist && sha256sum "beszel-agent-$version.apk" > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Beszel Android Agent $version" --generate-notes

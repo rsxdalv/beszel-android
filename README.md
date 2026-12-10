@@ -27,7 +27,8 @@ export ANDROID_HOME=<sdk with platforms;android-35, build-tools;35.0.0>
 ./gradlew :core:test :app:testDebugUnitTest
 ```
 
-## CI
+## CI and releases
 `.github/workflows/android.yml` runs the hermetic test suite, the Android API-26 check, lint and builds a debug APK on every push/PR (artifact: `beszel-agent-debug-apk`).
 On `main` and `v*` tags it also builds a **signed** release APK if you add these repository secrets: `KEYSTORE_BASE64` (`base64 -w0 release.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+Pushing a tag `v<versionName>` (e.g. `v0.2.0`) publishes that APK as a GitHub release; see `docs/RELEASING.md`.
 The real-hub tests (`BESZEL_HUB_URL`) are not run in CI.

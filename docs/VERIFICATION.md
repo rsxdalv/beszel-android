@@ -39,6 +39,6 @@ The hub marks a system `down` ~5 s after a disconnect, so a sleepy phone shows `
 Status alerts can fire ~65 s after a close; disable the "Status" alert for the phone or accept the notifications.
 
 ## Release signing
-APKs are no longer committed. Releases are signed by `.github/workflows/release.yml` with the owner's key from repository secrets
-(`docs/RELEASING.md`). The workflow was dry-run locally with a test keystore (tag check, missing-secret failure, signing, `apksigner verify`
-v2, versionCode 2 / versionName 0.2.0); its first real run on GitHub is the actual test. The old 0.1.0 APK used a throwaway sandbox key.
+APKs are no longer committed. Releases are signed by `.github/workflows/android.yml` (jobs `release`, `publish`) with the owner's key from repository
+secrets (`docs/RELEASING.md`). The signing and packaging steps were dry-run locally with a test keystore (tag check, signing, `apksigner verify`
+v2, versionCode 2 / versionName 0.2.0); the first real tag push is the actual test of the publish job. The old 0.1.0 APK used a throwaway sandbox key.

@@ -1,12 +1,14 @@
 # Releasing
 
-APKs are not committed. They are built, signed and published by GitHub Actions:
+APKs are not committed. `.github/workflows/android.yml` builds, signs and publishes them:
 
-* `.github/workflows/ci.yml`, on every push and pull request: core tests, `animalsnifferMain`, app tests, lint and an unsigned
-  `assembleRelease`. The real-hub suites are skipped there because `BESZEL_HUB_URL` is not set (run them locally, see `HARNESS.md`).
-* `.github/workflows/release.yml`, on a tag `v*`: checks that the tag equals `versionName` in `app/build.gradle.kts`, runs the same
-  checks, signs with the release key from the repository secrets, verifies the signature with `apksigner`, and creates a GitHub
-  release with `beszel-agent-<version>.apk` and `SHA256SUMS`. Without the secrets the job fails; it never publishes an unsigned APK.
+* `build`, on every push and pull request: core tests, `animalsnifferMain`, app tests, lint and a debug APK (artifact). The real-hub
+  suites are skipped because `BESZEL_HUB_URL` is not set (run them locally, see `HARNESS.md`).
+* `release`, on `main` and `v*` tags (never pull requests): signs `assembleRelease` with the key from the repository secrets and
+  verifies it with `apksigner` (artifact `beszel-agent-release-apk`). On `main` it is skipped when the secrets are missing; on a tag
+  it fails instead, and it also fails when the tag is not `v` + `versionName` from `app/build.gradle.kts`.
+* `publish`, on `v*` tags only: creates the GitHub release with `beszel-agent-<version>.apk` and `SHA256SUMS`. It is the only job
+  with write access to the repository, and it runs no project code.
 
 ## Cutting a release
 1. Bump `versionCode` (+1) and `versionName` in `app/build.gradle.kts`, merge to the default branch.
@@ -24,16 +26,14 @@ with the same key, so losing it means every user has to uninstall and reinstall.
 keytool -genkeypair -keystore beszel-release.jks -alias beszel -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Beszel Android Agent"
 ```
 
-Add four repository secrets (Settings -> Secrets and variables -> Actions, or secrets of the `release` environment):
+Add four repository secrets (Settings -> Secrets and variables -> Actions):
 
 | Secret | Value |
 |---|---|
-| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 beszel-release.jks` |
-| `ANDROID_KEYSTORE_PASSWORD` | the store password |
-| `ANDROID_KEY_ALIAS` | `beszel` (the alias above) |
-| `ANDROID_KEY_PASSWORD` | the key password (same as the store password for a PKCS12 keystore) |
-
-The job uses the `release` environment, so required reviewers can be added there to gate publishing.
+| `KEYSTORE_BASE64` | `base64 -w0 beszel-release.jks` |
+| `KEYSTORE_PASSWORD` | the store password |
+| `KEY_ALIAS` | `beszel` (the alias above) |
+| `KEY_PASSWORD` | the key password (same as the store password for a PKCS12 keystore) |
 
 Local signed builds keep working: put the `.jks` and a `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`)
 in `keystore/` (git-ignored) and run `./gradlew :app:assembleRelease`.
