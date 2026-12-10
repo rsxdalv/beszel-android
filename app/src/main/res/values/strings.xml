@@ -35,7 +35,9 @@
     <string name="switch_keep_awake">Keep CPU awake (partial wake lock + Wi-Fi lock)</string>
     <string name="help_keep_awake">Off by default. Increases battery use; Android ignores wake locks in Doze unless battery optimization is off for this app.</string>
     <string name="switch_ssh">Experimental: SSH listener (hub connects to the phone)</string>
-    <string name="help_ssh">Unverified on Android. Needs the hub to reach the phone on its LAN/VPN address. Add the phone in the hub with this port. WebSocket stays the supported transport.</string>
+    <string name="help_ssh">Unverified on Android. Needs the hub to reach the phone on its LAN/VPN address. Add the phone in the hub with this port. Only answers peers on your local network or VPN, never over mobile data. WebSocket stays the supported transport.</string>
+    <string name="switch_ssh_any_network">SSH: also accept connections from any network</string>
+    <string name="help_ssh_any_network">Off = only peers on your local network or VPN (Wi-Fi, Ethernet, Tailscale, WireGuard), never over mobile data. On = anyone who can reach this port, including the internet over mobile data; only the hub\'s key can log in, but the hand-written SSH server is then exposed to everyone.</string>
     <string name="hint_ssh_port">SSH port</string>
 
     <string name="hint_interval">Wake interval</string>

@@ -51,6 +51,12 @@ class AgentFactoryTest {
         assertEquals("seed is the stored per-install value", graph.settings.fingerprintSeed(), cfg.fingerprintSeed)
     }
 
+    @Test fun sshPeerFilterIsLocalNetworksWithoutMobileDataUnlessTheUserAllowsAnyNetwork() {
+        val s = hubSettings(hub, RunMode.ALWAYS_ON) { copy(sshEnabled = true) }
+        assertTrue(graph.agentFactory.config(s).experimentalSshServer!!.peerFilter is dev.beszel.agent.runtime.AndroidPeerFilter)
+        assertEquals(dev.beszel.core.PeerFilter.ANY, graph.agentFactory.config(s.copy(sshAllowAnyNetwork = true)).experimentalSshServer!!.peerFilter)
+    }
+
     @Test fun sshIsAlwaysOnOnly() {
         val s = hubSettings(hub, RunMode.SLEEPY) { copy(sshEnabled = true) }
         assertNull(graph.agentFactory.config(s).experimentalSshServer)

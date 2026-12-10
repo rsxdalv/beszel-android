@@ -8,6 +8,7 @@ import dev.beszel.core.AgentListener
 import dev.beszel.core.BeszelAgent
 import dev.beszel.core.DeviceInfo
 import dev.beszel.core.DeviceSnapshot
+import dev.beszel.core.PeerFilter
 import dev.beszel.core.SshServerConfig
 import dev.beszel.core.StatsProvider
 import java.io.File
@@ -43,10 +44,15 @@ class AgentFactory(private val graph: AppGraph) {
             dataDir = dataDir(),
             systemName = s.deviceName.trim().ifEmpty { null },
             fingerprintSeed = graph.settings.fingerprintSeed(),
-            experimentalSshServer = if (s.mode == RunMode.ALWAYS_ON && s.sshEnabled) SshServerConfig(port = s.sshPort) else null,
+            experimentalSshServer = if (s.mode == RunMode.ALWAYS_ON && s.sshEnabled) SshServerConfig(port = s.sshPort, peerFilter = peerFilter(s)) else null,
             logger = AndroidAgentLogger(redactor),
         )
     }
+
+    /** Who may reach the SSH listener: everyone only if the user allowed it, otherwise local networks/VPNs and never mobile data. */
+    fun peerFilter(s: AgentSettings): PeerFilter =
+        if (s.sshAllowAnyNetwork) PeerFilter.ANY
+        else AndroidPeerFilter(graph.app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)
 
     fun provider(s: AgentSettings): StatsProvider = NamedStatsProvider(graph.statsProvider(), s.deviceName.trim())
 

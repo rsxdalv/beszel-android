@@ -6,8 +6,8 @@ Reference: a REAL Beszel v0.21.2 hub (and Go agent) built from source by `tools/
 ## Ran and passed
 | Check | Result |
 |---|---|
-| `:core:test` (hermetic + real hub, hub on 127.0.0.1:8090) | 117 tests, 0 failures, 1 skipped (soak, below) |
-| `:app:testDebugUnitTest` (Robolectric, incl. 2 real-hub end-to-end tests) | 179 tests, 0 failures, 0 skipped |
+| `:core:test` (hermetic + real hub, hub on 127.0.0.1:8090) | 130 tests, 0 failures, 1 skipped (soak, below); re-run after the SSH hardening below |
+| `:app:testDebugUnitTest` (Robolectric, incl. 2 real-hub end-to-end tests) | 189 tests, 0 failures, 0 skipped; re-run after the hardening below |
 | Real-hub soak, ALWAYS_ON, 3.5 min (`BESZEL_SOAK=1`, `RealHubSoakTest`) | hub status `up` in all 105 samples, 4 hub polls answered, 4 stats rows stored, 1 connection / 0 reconnects |
 | Real hub <-> our WebSocket agent | registers, `up`, details + stats stored with expected values; wrong hub key / wrong token / fingerprint mismatch rejected; wss with a private CA served |
 | Real hub <-> our SSH server (hub dials JVM listener) | `up`, `ct=1`, second poll over same connection; foreign key never served |
@@ -18,6 +18,8 @@ Reference: a REAL Beszel v0.21.2 hub (and Go agent) built from source by `tools/
 | `assembleRelease` + `apksigner verify` | signed (APK Sig Scheme v2), minSdk 26, targetSdk 34, 9 expected permissions, all classes present in dex |
 | Independent security review of `:core` | 6 defects confirmed (SSH pre-auth lockout, secret leakage via error text, redirect credential forwarding, unbounded pre-auth decode, bad-CA wedging windows, cleartext caveat) - all fixed with regression tests; hub-verification and SSH state machine found sound |
 | Real Go agent + Python reference agent against the hub (chapter A harness) | `tools/smoke-real-agent.sh` -> SMOKE OK |
+| SSH hardening (second security review: pending-slot lockout, all-interfaces listener, strict KEX/Terrapin, header field) | regression tests for each; each fix was broken on purpose once and its test failed; real hub v0.21.2 (x/crypto v0.59) still dials the SSH server (`RealHubSshTest`, 5 reruns green) |
+| SSH strict KEX against an independent client | Go `golang.org/x/crypto/ssh` v0.61 negotiates strict KEX and serves 3 sessions over one connection; it fails against a build that skips the sequence reset (so strict mode was really in effect); x/crypto v0.16 (no strict KEX) still works |
 
 Known test flakiness: two timing-sensitive hermetic tests failed intermittently when core and app suites ran in parallel on 4 cores
 (an async-callback race and a tight 10 s timeout). Both were fixed in the tests (not product code); 10/10 isolated reruns and the final sequential run are green.

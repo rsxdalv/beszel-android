@@ -84,6 +84,13 @@ internal class SshHostKey private constructor(private val seed: ByteArray, val p
  * is refused. Exactly the algorithms the hub is configured with are offered: `curve25519-sha256`, `ssh-ed25519`,
  * `chacha20-poly1305@openssh.com` (an AEAD cipher, so the MAC name list is irrelevant but still sent).
  *
+ * Strict key exchange (OpenSSH `kex-strict-s-v00@openssh.com`, the Terrapin / CVE-2023-48795 countermeasure) is offered
+ * and used whenever the client offers `kex-strict-c-v00@openssh.com` (OpenSSH >= 9.6, Go x/crypto >= 0.17): the client's
+ * KEXINIT must be its first packet, nothing but the key exchange messages may arrive before NEWKEYS, and each direction's
+ * sequence number restarts at 0 after its NEWKEYS. Re-keying is not supported, so a connection is closed before either
+ * direction sends [maxPacketsPerKey] packets under one key (the 32-bit sequence number, and with it the cipher nonce,
+ * would otherwise repeat).
+ *
  * [run] blocks on the calling thread until the connection ends; [close] may be called from any thread.
  */
 internal class SshServerConnection(
@@ -98,6 +105,8 @@ internal class SshServerConnection(
     private val handler: (ShellSession) -> Unit,
     /** Called once the hub key authenticated; returning false (too many connections) ends the connection. */
     private val onAuthenticated: () -> Boolean,
+    /** Packets per direction under one key before the connection is closed; well below the 2^32 sequence wrap. Tests lower it. */
+    private val maxPacketsPerKey: Long = MAX_PACKETS_PER_KEY,
 ) {
     private val input = BufferedInputStream(socket.getInputStream(), 8192)
     private val output = BufferedOutputStream(socket.getOutputStream(), 8192)
@@ -107,6 +116,11 @@ internal class SshServerConnection(
     private var sendSeq = 0L
     private var recvCipher: ChaCha20Poly1305Ssh? = null
     private var sendCipher: ChaCha20Poly1305Ssh? = null
+    /** Packets received / sent under the current keys, for the no-rekey wrap guard. */
+    private var recvUnderKey = 0L
+    private var sendUnderKey = 0L
+    /** Both sides offered strict key exchange (decided from the client's KEXINIT). */
+    private var strictKex = false
     private lateinit var clientVersion: String
     private lateinit var sessionId: ByteArray
     private val channels = HashMap<Long, Channel>()
@@ -116,10 +130,18 @@ internal class SshServerConnection(
     private val loginDeadlineNanos = System.nanoTime() + loginTimeoutMs * 1_000_000
     @Volatile var authenticated = false; private set
     @Volatile private var closed = false
+    /** Guards the authenticated/evicted decision so an eviction can never hit a connection at the moment it authenticates. */
+    private val authLock = Any()
+    private var evicted = false
 
     fun close() {
         closed = true
         try { socket.close() } catch (e: IOException) { /* already gone */ }
+    }
+
+    /** Closes this connection to free its pending slot, unless it has already authenticated (then returns false). */
+    fun evictIfUnauthenticated(): Boolean = synchronized(authLock) {
+        if (authenticated) false else { evicted = true; close(); true }
     }
 
     /** Runs the connection to its end. Never throws; the reason it ended is logged. */
@@ -189,6 +211,7 @@ internal class SshServerConnection(
     private fun readPacket(): ByteArray {
         val c = recvCipher
         val body: ByteArray
+        if (c != null && recvUnderKey >= maxPacketsPerKey) throw IOException("packet limit for one key reached and re-keying is not supported")
         if (c == null) {
             val len = SshWire.Reader(readFully(4)).uint32()
             if (len < 5 || len > MAX_PACKET) throw IOException("bad SSH packet length $len")
@@ -203,6 +226,7 @@ internal class SshServerConnection(
         }
         val seq = recvSeq
         recvSeq = (recvSeq + 1) and 0xffffffffL
+        if (c != null) recvUnderKey++
         val pad = body[0].toInt() and 0xff
         if (pad < 4 || pad > body.size - 1) throw IOException("bad SSH padding")
         lastReceivedSeq = seq
@@ -214,6 +238,10 @@ internal class SshServerConnection(
     private fun send(payload: ByteArray) {
         synchronized(writeLock) {
             val c = sendCipher
+            if (c != null && sendUnderKey >= maxPacketsPerKey) {
+                close() // nothing more may be sealed under this key; the reader thread ends with the socket
+                throw IOException("packet limit for one key reached and re-keying is not supported")
+            }
             var pad = 8 - ((1 + payload.size + (if (c == null) 4 else 0)) % 8)
             if (pad < 4) pad += 8
             val padding = ByteArray(pad).also { random.nextBytes(it) }
@@ -224,6 +252,7 @@ internal class SshServerConnection(
             val wire = if (c == null) SshWire.blob { uint32(body.size.toLong()); raw(body) } else c.seal(sendSeq, body)
             output.write(wire); output.flush()
             sendSeq = (sendSeq + 1) and 0xffffffffL
+            if (c != null) sendUnderKey++
         }
     }
 
@@ -248,7 +277,7 @@ internal class SshServerConnection(
         val cookie = ByteArray(16).also { random.nextBytes(it) }
         val ourInit = SshWire.blob {
             byte(MSG_KEXINIT); raw(cookie)
-            nameList(listOf(KEX)); nameList(listOf(HubPublicKey.ALGO))
+            nameList(listOf(KEX, KEX_STRICT_SERVER)); nameList(listOf(HubPublicKey.ALGO))
             nameList(listOf(CIPHER)); nameList(listOf(CIPHER))
             nameList(listOf(MAC)); nameList(listOf(MAC))
             nameList(listOf("none")); nameList(listOf("none"))
@@ -263,11 +292,14 @@ internal class SshServerConnection(
         val lists = List(10) { r.nameList() }
         val firstKexPacketFollows = r.bool()
         fun offers(i: Int, name: String) = name in lists[i]
+        strictKex = offers(0, KEX_STRICT_CLIENT)
+        // Strict KEX: the KEXINIT must be the very first packet (an IGNORE in front of it is how Terrapin shifts sequence numbers).
+        if (strictKex && lastReceivedSeq != 0L) disconnect(DISCONNECT_PROTOCOL_ERROR, "strict KEX: KEXINIT was not the first packet")
         if (!offers(0, KEX) || !offers(1, HubPublicKey.ALGO) || !offers(2, CIPHER) || !offers(3, CIPHER) || !offers(6, "none") || !offers(7, "none"))
             disconnect(DISCONNECT_KEY_EXCHANGE_FAILED, "no matching algorithms (need $KEX, ${HubPublicKey.ALGO}, $CIPHER)")
         if (firstKexPacketFollows) disconnect(DISCONNECT_KEY_EXCHANGE_FAILED, "kex guess not supported")
 
-        val init = readMessage()
+        val init = readKexMessage()
         if (init[0].toInt() != MSG_KEX_ECDH_INIT) disconnect(DISCONNECT_PROTOCOL_ERROR, "expected KEX_ECDH_INIT")
         val clientEphemeral = SshWire.Reader(init, 1).string()
         if (clientEphemeral.size != 32) disconnect(DISCONNECT_KEY_EXCHANGE_FAILED, "bad curve25519 public value")
@@ -295,11 +327,27 @@ internal class SshServerConnection(
             return key.copyOf(64)
         }
         val clientToServer = derive('C'); val serverToClient = derive('D')
-        send(MSG_NEWKEYS)
-        sendCipher = ChaCha20Poly1305Ssh(serverToClient) // our NEWKEYS was the last plain packet we send; seq numbers continue
-        val newKeys = readMessage()
+        synchronized(writeLock) {
+            send(MSG_NEWKEYS)
+            sendCipher = ChaCha20Poly1305Ssh(serverToClient) // our NEWKEYS was the last plain packet we send
+            if (strictKex) sendSeq = 0 // otherwise seq numbers continue
+        }
+        val newKeys = readKexMessage()
         if (newKeys[0].toInt() != MSG_NEWKEYS) disconnect(DISCONNECT_PROTOCOL_ERROR, "expected NEWKEYS")
         recvCipher = ChaCha20Poly1305Ssh(clientToServer)
+        if (strictKex) recvSeq = 0
+    }
+
+    /**
+     * A message during the initial key exchange (after KEXINIT). In strict mode every packet counts, IGNORE and DEBUG
+     * included, so the caller's type check rejects anything but the expected key exchange message.
+     */
+    private fun readKexMessage(): ByteArray {
+        if (!strictKex) return readMessage()
+        val p = readPacket()
+        if (p.isEmpty()) throw IOException("empty SSH packet")
+        if ((p[0].toInt() and 0xff) == MSG_DISCONNECT) throw IOException("client disconnected")
+        return p
     }
 
     // ----------------------------------------------------------------------------------- user authentication
@@ -334,7 +382,10 @@ internal class SshServerConnection(
                         bool(true); string(algo); string(blob)
                     }
                     if (sigAlgo == HubPublicKey.ALGO && key.verify(raw, signed)) {
-                        authenticated = true // counted before the client can observe the success
+                        synchronized(authLock) {
+                            if (evicted) throw IOException("evicted while authenticating")
+                            authenticated = true // counted before the client can observe the success
+                        }
                         socket.soTimeout = idleTimeoutMs.toInt()
                         if (!onAuthenticated()) { authenticated = false; disconnect(DISCONNECT_TOO_MANY_CONNECTIONS, "too many connections") }
                         send(MSG_USERAUTH_SUCCESS)
@@ -478,6 +529,11 @@ internal class SshServerConnection(
 
     companion object {
         const val KEX = "curve25519-sha256"
+        /** Pseudo-algorithms of OpenSSH's strict key exchange (PROTOCOL, "strict key exchange extension"). */
+        const val KEX_STRICT_SERVER = "kex-strict-s-v00@openssh.com"
+        const val KEX_STRICT_CLIENT = "kex-strict-c-v00@openssh.com"
+        /** 2^31: half the sequence space, so neither direction comes near a repeated nonce. */
+        const val MAX_PACKETS_PER_KEY = 1L shl 31
         const val CIPHER = "chacha20-poly1305@openssh.com"
         const val MAC = "hmac-sha2-256-etm@openssh.com"
         private const val MAX_PACKET = 256 * 1024

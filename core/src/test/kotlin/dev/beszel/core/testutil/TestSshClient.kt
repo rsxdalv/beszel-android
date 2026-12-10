@@ -30,9 +30,27 @@ class TestKey(private val seed: ByteArray, val publicKey: ByteArray) {
  * chacha20-poly1305@openssh.com, publickey auth, session channel + shell). Written independently of the server's
  * connection code (it shares only the packet cipher, which has its own golden vectors from Python's `cryptography`).
  * It also verifies the server's host key signature, and can misbehave on purpose (pty, exec, direct-tcpip, bad key).
+ *
+ * [strictKex]: offer OpenSSH's strict key exchange (like the Go client since x/crypto 0.17); it is used when the server
+ * offers it too, see [strictActive]. [localAddress] binds the client socket to a source address (e.g. 127.0.0.2) so
+ * tests can play peers on different addresses. The `ignoreBefore*` flags inject an SSH_MSG_IGNORE at that point of the
+ * key exchange, which strict mode forbids.
  */
-class TestSshClient(host: String, port: Int, private val clientVersion: String = "SSH-2.0-beszel_0.21.2", timeoutMs: Int = 5_000) : Closeable {
-    private val socket = Socket(host, port).apply { soTimeout = timeoutMs; tcpNoDelay = true }
+class TestSshClient(
+    host: String,
+    port: Int,
+    private val clientVersion: String = "SSH-2.0-beszel_0.21.2",
+    timeoutMs: Int = 5_000,
+    private val strictKex: Boolean = true,
+    localAddress: String? = null,
+    private val ignoreBeforeKexInit: Boolean = false,
+    private val ignoreBeforeEcdhInit: Boolean = false,
+) : Closeable {
+    private val socket = Socket().apply {
+        if (localAddress != null) bind(java.net.InetSocketAddress(localAddress, 0))
+        connect(java.net.InetSocketAddress(host, port), timeoutMs)
+        soTimeout = timeoutMs; tcpNoDelay = true
+    }
     private val input = socket.getInputStream().buffered()
     private val output = socket.getOutputStream().buffered()
     private val random = SecureRandom()
@@ -44,6 +62,10 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
     lateinit var serverVersion: String
     lateinit var hostKeyBlob: ByteArray
     private var nextChannel = 0L
+    /** The server listed `kex-strict-s-v00@openssh.com` in its KEXINIT. */
+    var serverOfferedStrict = false; private set
+    /** Strict key exchange is in effect (both sides offered it). */
+    var strictActive = false; private set
 
     class SessionResult(val stdout: ByteArray, val exitStatus: Int?)
 
@@ -61,9 +83,11 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
 
     private fun readPacket(): ByteArray {
         val c = cipherIn
-        val body = if (c == null) readFully(SshWire.Reader(readFully(4)).uint32().toInt())
+        // A desynchronised sequence number decrypts the length to garbage: fail cleanly instead of allocating gigabytes.
+        fun checked(len: Long): Int = if (len in 1..MAX_PACKET) len.toInt() else throw IOException("bad packet length $len (sequence numbers out of step?)")
+        val body = if (c == null) readFully(checked(SshWire.Reader(readFully(4)).uint32()))
         else {
-            val encLen = readFully(4); val len = c.decryptLength(seqIn, encLen)
+            val encLen = readFully(4); val len = checked(c.decryptLength(seqIn, encLen).toLong())
             val enc = readFully(len); c.open(seqIn, encLen, enc, readFully(16))
         }
         seqIn++
@@ -95,17 +119,22 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
     fun connect(): TestSshClient {
         output.write("$clientVersion\r\n".toByteArray()); output.flush()
         serverVersion = readLine()
+        val kex = listOf("curve25519-sha256", "ext-info-c") + (if (strictKex) listOf("kex-strict-c-v00@openssh.com") else emptyList())
         val myInit = SshWire.blob {
             byte(20); raw(ByteArray(16).also { random.nextBytes(it) })
-            nameList(listOf("curve25519-sha256", "ext-info-c")); nameList(listOf("ssh-ed25519"))
+            nameList(kex); nameList(listOf("ssh-ed25519"))
             nameList(listOf("chacha20-poly1305@openssh.com")); nameList(listOf("chacha20-poly1305@openssh.com"))
             nameList(listOf("hmac-sha2-256-etm@openssh.com")); nameList(listOf("hmac-sha2-256-etm@openssh.com"))
             nameList(listOf("none")); nameList(listOf("none")); nameList(emptyList()); nameList(emptyList()); bool(false); uint32(0)
         }
+        if (ignoreBeforeKexInit) send(2) { string("") }
         send(myInit)
         val theirInit = readMessage()
         check(theirInit[0].toInt() == 20) { "expected KEXINIT" }
+        serverOfferedStrict = "kex-strict-s-v00@openssh.com" in SshWire.Reader(theirInit, 17).nameList()
+        strictActive = strictKex && serverOfferedStrict
         val priv = X25519.generatePrivateKey(); val pub = X25519.publicFromPrivate(priv)
+        if (ignoreBeforeEcdhInit) send(2) { string("") }
         send(30) { string(pub) }
         val reply = SshWire.Reader(readMessage(), 1)
         hostKeyBlob = reply.string(); val serverPub = reply.string(); val sigBlob = SshWire.Reader(reply.string())
@@ -128,6 +157,7 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
         check(readMessage()[0].toInt() == 21) { "expected NEWKEYS" }
         send(21)
         cipherOut = ChaCha20Poly1305Ssh(derive('C')); cipherIn = ChaCha20Poly1305Ssh(derive('D'))
+        if (strictActive) { seqIn = 0; seqOut = 0 } // strict KEX: both directions restart after NEWKEYS
         return this
     }
 
@@ -207,4 +237,6 @@ class TestSshClient(host: String, port: Int, private val clientVersion: String =
     fun isClosedByServer(): Boolean = try { readMessage(); false } catch (e: java.net.SocketTimeoutException) { false } catch (e: IOException) { true }
 
     override fun close() { try { socket.close() } catch (e: IOException) { } }
+
+    private companion object { const val MAX_PACKET = 256L * 1024 }
 }

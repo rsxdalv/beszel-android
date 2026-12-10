@@ -2,6 +2,7 @@ package dev.beszel.core.ssh
 
 import dev.beszel.core.AgentConfig
 import dev.beszel.core.AgentLogger
+import dev.beszel.core.PeerFilter
 import dev.beszel.core.SshServerConfig
 import dev.beszel.core.SshStatus
 import dev.beszel.core.cbor.CborReader
@@ -20,7 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * EXPERIMENTAL: hub -> agent SSH server (the hub dials this device, like for a normal Beszel agent on :45876).
- * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised; no pty, no exec, no forwarding; 70 s idle
+ * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised and only peers [SshServerConfig.peerFilter]
+ * accepts get an answer; pending peers are limited per address; no pty, no exec, no forwarding; 70 s idle
  * timeout; server version `SSH-2.0-beszel_<agentVersion>`. Per session it behaves like `agent/server.go` of the Go agent,
  * gated by the hub version taken from the client's identification string:
  *  - hub >= 0.13.0: reads one CBOR `HubRequest` from stdin and writes one `AgentResponse` ({1: SystemData} etc.);
@@ -34,6 +36,8 @@ internal class SshAgentServer(
     private val cfg: SshServerConfig,
     private val core: AgentCore,
     private val host: Host,
+    /** See [SshServerConnection]; only tests lower it. */
+    private val maxPacketsPerKey: Long = SshServerConnection.MAX_PACKETS_PER_KEY,
     private val serverSocketFactory: () -> ServerSocket = { ServerSocket() },
 ) {
     interface Host {
@@ -44,13 +48,17 @@ internal class SshAgentServer(
     private val log = config.logger
     private val lock = Any()
     private val threadIds = AtomicInteger()
-    private val connections = HashSet<SshServerConnection>()
+    /** Every open connection with its [PeerFilter.addressKey]; insertion order = age (eviction picks the oldest). */
+    private val connections = LinkedHashMap<SshServerConnection, String>()
     private val connectionThreads = HashSet<Thread>()
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var authenticated = 0
     private var lastError: String? = null
     private var stopped = false
+    private var refusedPeers = 0
+    private var lastRefusedPeer: String? = null
+    private var lastRefusalReportNanos = 0L
     private lateinit var hostKey: SshHostKey
 
     /** The port actually bound (differs from [SshServerConfig.port] when that is 0); 0 while not listening. */
@@ -61,6 +69,7 @@ internal class SshAgentServer(
         synchronized(lock) {
             if (serverSocket != null) return
             stopped = false
+            refusedPeers = 0; lastRefusedPeer = null
             hostKey = SshHostKey.loadOrCreate(config.dataDir, log)
             val ss = try {
                 serverSocketFactory().apply {
@@ -91,7 +100,7 @@ internal class SshAgentServer(
             serverSocket = null
             accept = acceptThread; acceptThread = null
             accept?.interrupt() // wakes a back-off sleep after a failed accept()
-            conns = connections.toList()
+            conns = connections.keys.toList()
             threads = connectionThreads.toList()
         }
         conns.forEach { it.close() }
@@ -104,7 +113,10 @@ internal class SshAgentServer(
         Thread(body, "$name-${threadIds.incrementAndGet()}").apply { isDaemon = true }
 
     private fun publish() {
-        val s = SshStatus(listening = serverSocket != null, port = serverSocket?.localPort ?: 0, activeConnections = authenticated, lastError = lastError)
+        val s = SshStatus(
+            listening = serverSocket != null, port = serverSocket?.localPort ?: 0, activeConnections = authenticated, lastError = lastError,
+            refusedPeers = refusedPeers, lastRefusedPeer = lastRefusedPeer,
+        )
         host.onStatus(s)
     }
 
@@ -127,8 +139,14 @@ internal class SshAgentServer(
         }
     }
 
-    /** Starts a connection thread unless too many unauthenticated peers are already in the handshake. */
+    /**
+     * Starts a connection thread for an accepted socket, unless the peer filter refuses the peer or the pending
+     * (unauthenticated) budget has no room for it, see [SshServerConfig.maxUnauthenticated].
+     */
     private fun admit(socket: Socket) {
+        val remote = socket.inetAddress
+        if (!cfg.peerFilter.accept(socket.localAddress, remote)) { refuse(socket); return }
+        val key = PeerFilter.addressKey(remote)
         val conn = SshServerConnection(
             socket = socket, hostKey = hostKey, authorizedKeys = config.parsedHubKeys,
             serverVersion = "SSH-2.0-beszel_${config.agentVersion}",
@@ -140,11 +158,32 @@ internal class SshAgentServer(
                     if (authenticated >= cfg.maxConnections) false else { authenticated++; publish(); true }
                 }
             },
+            maxPacketsPerKey = maxPacketsPerKey,
         )
         val accepted = synchronized(lock) {
-            // Unauthenticated peers have their own small budget so they can never crowd out the hub's session.
-            if (stopped || connections.count { !it.authenticated } >= cfg.maxUnauthenticated) false
-            else { connections.add(conn); true }
+            if (stopped) return@synchronized false
+            val pending = connections.entries.filter { !it.key.authenticated }
+            val perAddress = HashMap<String, Int>()
+            for (p in pending) perAddress[p.value] = (perAddress[p.value] ?: 0) + 1
+            val mine = perAddress[key] ?: 0
+            when {
+                mine >= cfg.maxUnauthenticatedPerAddress -> false
+                pending.size < cfg.maxUnauthenticated -> true
+                else -> {
+                    // Budget full: take a slot from the address holding the most (its oldest connection), but only from
+                    // one holding more than the newcomer's address does, so equals never knock each other out.
+                    val top = perAddress.values.maxOrNull() ?: 0
+                    if (top <= mine) false else {
+                        val victim = pending.first { perAddress[it.value] == top }
+                        // A victim that authenticated in the meantime is left alone; its slot is no longer pending anyway.
+                        if (victim.key.evictIfUnauthenticated()) {
+                            connections.remove(victim.key)
+                            log.log(AgentLogger.Level.DEBUG, "ssh: pending budget full, dropped the oldest pending connection from ${victim.value} for $key", null)
+                        }
+                        true
+                    }
+                }
+            }.also { if (it) connections[conn] = key }
         }
         if (!accepted) { conn.close(); return }
         val t = newThread("beszel-ssh-conn") {
@@ -160,6 +199,27 @@ internal class SshAgentServer(
         try { t.start() } catch (e: Throwable) {
             synchronized(lock) { connections.remove(conn); connectionThreads.remove(t) }
             conn.close(); throw if (e is Exception) e else RuntimeException(e)
+        }
+    }
+
+    /**
+     * Closes a socket the peer filter refused, without a byte of SSH. Logs and publishes at most once per second; the
+     * status is updated before the socket closes, so whoever sees the close also sees the refusal counted.
+     */
+    private fun refuse(socket: Socket) {
+        val who = socket.inetAddress?.hostAddress ?: "?"
+        try {
+            synchronized(lock) {
+                refusedPeers++; lastRefusedPeer = who
+                val now = System.nanoTime()
+                if (lastRefusalReportNanos == 0L || now - lastRefusalReportNanos >= 1_000_000_000L) {
+                    lastRefusalReportNanos = now
+                    log.log(AgentLogger.Level.WARN, "ssh: refused a connection from $who (peer filter ${cfg.peerFilter}; $refusedPeers refused so far)", null)
+                    publish()
+                }
+            }
+        } finally {
+            try { socket.close() } catch (e: IOException) { }
         }
     }
 

@@ -123,6 +123,7 @@
                 android:id="@+id/etToken"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:imeOptions="flagNoPersonalizedLearning"
                 android:importantForAutofill="no"
                 android:inputType="textPassword" />
         </com.google.android.material.textfield.TextInputLayout>
@@ -166,14 +167,17 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:hint="@string/hint_headers"
+            app:endIconMode="password_toggle"
             app:helperText="@string/helper_headers">
 
+            <!-- Header values are secrets (e.g. Cloudflare Access): masked like the token, revealed only on request. -->
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etHeaders"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:imeOptions="flagNoPersonalizedLearning"
                 android:importantForAutofill="no"
-                android:inputType="textMultiLine|textNoSuggestions"
+                android:inputType="textMultiLine|textPassword"
                 android:minLines="2" />
         </com.google.android.material.textfield.TextInputLayout>
 
@@ -231,6 +235,19 @@
                     android:importantForAutofill="no"
                     android:inputType="number" />
             </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchSshAnyNetwork"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/switch_ssh_any_network" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/help_ssh_any_network"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
         </LinearLayout>
 
         <!-- Options: SLEEPY -->

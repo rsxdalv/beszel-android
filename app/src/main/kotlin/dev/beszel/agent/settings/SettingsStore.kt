@@ -34,6 +34,7 @@ class SettingsStore(private val context: Context) {
             keepCpuAwake = prefs.getBoolean(K_WAKELOCK, d.keepCpuAwake),
             sshEnabled = prefs.getBoolean(K_SSH, d.sshEnabled),
             sshPort = prefs.getInt(K_SSH_PORT, d.sshPort),
+            sshAllowAnyNetwork = prefs.getBoolean(K_SSH_ANY_NETWORK, d.sshAllowAnyNetwork),
             startOnBoot = prefs.getBoolean(K_BOOT, d.startOnBoot),
             hubHeaders = prefs.getString(K_HEADERS, d.hubHeaders) ?: d.hubHeaders,
             deviceName = prefs.getString(K_NAME, d.deviceName) ?: d.deviceName,
@@ -53,6 +54,7 @@ class SettingsStore(private val context: Context) {
             .putBoolean(K_WAKELOCK, s.keepCpuAwake)
             .putBoolean(K_SSH, s.sshEnabled)
             .putInt(K_SSH_PORT, s.sshPort)
+            .putBoolean(K_SSH_ANY_NETWORK, s.sshAllowAnyNetwork)
             .putBoolean(K_BOOT, s.startOnBoot)
             .putString(K_HEADERS, s.hubHeaders.trim())
             .putString(K_NAME, s.deviceName.trim())
@@ -101,6 +103,7 @@ class SettingsStore(private val context: Context) {
         private const val K_WAKELOCK = "keep_cpu_awake"
         private const val K_SSH = "ssh_enabled"
         private const val K_SSH_PORT = "ssh_port"
+        private const val K_SSH_ANY_NETWORK = "ssh_allow_any_network"
         private const val K_BOOT = "start_on_boot"
         private const val K_HEADERS = "hub_headers"
         private const val K_NAME = "device_name"

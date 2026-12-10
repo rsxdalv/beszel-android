@@ -5,7 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
 import androidx.work.WorkManager
@@ -26,6 +30,7 @@ import dev.beszel.agent.testutil.initTestWorkManager
 import dev.beszel.agent.ui.MainActivity
 import dev.beszel.core.AgentStatus
 import dev.beszel.core.ConnectionState
+import dev.beszel.core.SshStatus
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,6 +153,33 @@ class MainActivityTest {
         assertFalse("saving does not start anything", s.enabled)
     }
 
+    /** Security review, finding 6: header values are secrets like the token. */
+    @Test fun secretFieldsAreMaskedKeptOutOfKeyboardLearningAndOutOfScreenshots() {
+        val a = launch()
+        assertTrue("FLAG_SECURE", a.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        val headers = a.v<EditText>(R.id.etHeaders)
+        assertTrue("headers masked", headers.transformationMethod is PasswordTransformationMethod)
+        assertEquals("password variation", InputType.TYPE_TEXT_VARIATION_PASSWORD, headers.inputType and InputType.TYPE_MASK_VARIATION)
+        assertTrue("still multi-line", headers.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+        assertEquals("reveal toggle", TextInputLayout.END_ICON_PASSWORD_TOGGLE, a.v<TextInputLayout>(R.id.tilHeaders).endIconMode)
+        for (id in listOf(R.id.etToken, R.id.etHeaders)) {
+            assertTrue("no personalized learning", a.v<EditText>(id).imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+        }
+        // masking must not change what is saved
+        a.fillValid(); a.type(R.id.etHeaders, "CF-Access-Client-Id: abc\nCF-Access-Client-Secret: s3cr3t")
+        a.v<View>(R.id.btnSave).performClick(); idle()
+        assertEquals("CF-Access-Client-Id: abc\nCF-Access-Client-Secret: s3cr3t", graph.settings.load().hubHeaders)
+    }
+
+    @Test fun sshAnyNetworkSwitchIsOffByDefaultAndSaved() {
+        val a = launch()
+        val sw = a.v<MaterialSwitch>(R.id.switchSshAnyNetwork)
+        assertFalse(sw.isChecked)
+        a.fillValid(); sw.isChecked = true
+        a.v<View>(R.id.btnSave).performClick(); idle()
+        assertTrue(graph.settings.load().sshAllowAnyNetwork)
+    }
+
     @Test fun cleartextUrlShowsAWarningHttpsDoesNot() {
         val a = launch()
         a.type(R.id.etUrl, "http://192.168.1.2:8090"); idle()
@@ -261,6 +293,19 @@ class MainActivityTest {
         assertTrue(d, d.contains("Requests served: 7 (data: 3)"))
         assertTrue(d, d.contains("Last data served:") && !d.contains("never"))
         assertTrue(d, d.contains("Last error: boom"))
+        assertFalse(d, d.contains("refused"))
+    }
+
+    @Test fun statusCardShowsPeersTheSshListenerRefused() {
+        graph.settings.save(hubSettings(hub, RunMode.ALWAYS_ON, enabled = true))
+        val a = launch()
+        graph.bus.update {
+            copy(serviceRunning = true, agent = AgentStatus(state = ConnectionState.CONNECTED, running = true,
+                ssh = SshStatus(listening = true, port = 45876, refusedPeers = 3, lastRefusedPeer = "203.0.113.9")))
+        }
+        idle()
+        val d = a.text(R.id.tvStatusDetail)
+        assertTrue(d, d.contains("refused 3 connection(s) from outside your local networks (last from 203.0.113.9)"))
     }
 
     @Test fun statusCardShowsServiceProblemRecordedByAndroidRefusal() {

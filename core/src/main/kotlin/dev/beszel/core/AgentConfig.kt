@@ -47,7 +47,8 @@ data class BackoffPolicy(
 
 /**
  * EXPERIMENTAL: hub -> agent SSH server (the hub dials this device, like for a normal Beszel agent on :45876).
- * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised. Verified against a real hub on a JVM;
+ * Only the hub's ed25519 key (from [AgentConfig.hubPublicKeys]) is authorised, and by default only peers on a local
+ * network or VPN may connect at all ([peerFilter]). Verified against a real hub on a JVM;
  * NOT verified on a real Android device (see docs/CORE_API.md). Needs the phone to be reachable from the hub.
  * The host key is persisted in `dataDir/ssh_host_key` when [AgentConfig.dataDir] is set, otherwise generated per start.
  */
@@ -60,11 +61,23 @@ data class SshServerConfig(
     val idleTimeoutMs: Long = 70_000,
     /** Authenticated (hub) connections at once; a further one is disconnected after authenticating. A hub keeps a single one. */
     val maxConnections: Int = 4,
-    /** Peers still in the handshake/authentication at once; further ones are closed at once. Independent of [maxConnections]. */
-    val maxUnauthenticated: Int = 2,
+    /**
+     * Peers still in the handshake/authentication at once. Independent of [maxConnections]. When the budget is full, a
+     * newcomer takes the slot of the oldest pending peer of the address that holds the most slots, if that address holds
+     * more than the newcomer's; otherwise the newcomer is closed at once. So idle connections cannot lock the hub out.
+     */
+    val maxUnauthenticated: Int = 8,
+    /** Pending (unauthenticated) connections one address may hold; an IPv6 /64 counts as one address. */
+    val maxUnauthenticatedPerAddress: Int = 2,
     /** Absolute time from accept to successful authentication (not per read), so slow-drip peers cannot hold a slot. */
     val loginTimeoutMs: Long = 30_000,
-)
+    /** Which peers may connect at all, checked before any SSH traffic. Default: local networks and VPNs only. */
+    val peerFilter: PeerFilter = PeerFilter.LOCAL_NETWORKS,
+) {
+    init {
+        require(maxConnections >= 1 && maxUnauthenticated >= 1 && maxUnauthenticatedPerAddress >= 1) { "SSH connection limits must be >= 1" }
+    }
+}
 
 /**
  * Everything the agent needs. Mirrors the real agent's environment variables:

@@ -94,7 +94,7 @@ class SettingsTest {
         val s = AgentSettings(
             hubUrl = "  https://h.example  ", token = " tok ", hubPublicKey = key, mode = RunMode.SLEEPY, enabled = true,
             sleepyIntervalMin = 30, sleepyMaxWindowSec = 45, sleepyLingerSec = 5, keepCpuAwake = true, sshEnabled = true,
-            sshPort = 2222, startOnBoot = true, hubHeaders = "A: b", deviceName = "pixel",
+            sshPort = 2222, sshAllowAnyNetwork = true, startOnBoot = true, hubHeaders = "A: b", deviceName = "pixel",
         )
         store.save(s)
         assertEquals(s.copy(hubUrl = "https://h.example", token = "tok"), SettingsStore(app()).load())

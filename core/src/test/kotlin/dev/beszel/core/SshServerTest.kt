@@ -204,6 +204,11 @@ class SshServerTest {
 
     private fun rawSocket(port: Int) = java.net.Socket("127.0.0.1", port).also { it.soTimeout = 3_000 }
 
+    /** A raw TCP peer from [from] (any 127/8 address works on Linux loopback), so tests can play several addresses. */
+    private fun rawSocketFrom(from: String, port: Int) = java.net.Socket().also {
+        it.bind(java.net.InetSocketAddress(from, 0)); it.connect(java.net.InetSocketAddress("127.0.0.1", port), 3_000); it.soTimeout = 3_000
+    }
+
     /** True if the peer closed the connection within [ms] (EOF or reset), false if it stayed open. */
     private fun closedWithin(s: java.net.Socket, ms: Long): Boolean {
         s.soTimeout = 100
@@ -228,6 +233,55 @@ class SshServerTest {
             }
             assertTrue(closedAt in 0..3_000, "closed after $closedAt ms; the 1 s login deadline must not be extendable by dripping")
         }
+    }
+
+    /**
+     * Regression (security review, finding 2): two idle connections filled the whole pre-auth budget for 30 s at a time, so
+     * anyone who could reach the port kept the hub out by reconnecting. Now one address holds at most 2 of 8 pending slots.
+     */
+    @Test fun idleConnectionsFromOneAddressCannotLockTheHubOut() {
+        val (agent, port) = start() // default limits
+        val idle = (1..6).map { rawSocketFrom("127.0.0.2", port) }
+        Thread.sleep(200)
+        idle.drop(2).forEach { assertTrue(closedWithin(it, 2_000), "an address gets no more than 2 pending slots") }
+        idle.take(2).forEach { assertFalse(closedWithin(it, 200), "the first two are still pending") }
+        assertEquals(0, authed(port).runShell(request(Action.GET_DATA, ::getData)).exitStatus, "the hub (another address) gets in")
+        assertEquals(1, agent.status.ssh?.activeConnections)
+        idle.forEach { it.close() }
+    }
+
+    @Test fun aFullPendingBudgetMakesRoomForANewAddressByDroppingTheOldestOfTheBiggestHolder() {
+        val (_, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", maxUnauthenticated = 2, maxUnauthenticatedPerAddress = 2))
+        val oldest = rawSocketFrom("127.0.0.2", port); Thread.sleep(100)
+        val newer = rawSocketFrom("127.0.0.2", port); Thread.sleep(100)
+        assertEquals(0, authed(port).runShell(request(Action.GET_DATA, ::getData)).exitStatus, "the hub gets a slot although the budget was full")
+        assertTrue(closedWithin(oldest, 2_000), "the oldest pending connection of the address holding the most slots was dropped")
+        assertFalse(closedWithin(newer, 200), "only one was dropped")
+        oldest.close(); newer.close()
+    }
+
+    @Test fun pendingPeersOnEqualFootingDoNotKnockEachOtherOut() {
+        val (_, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", maxUnauthenticated = 2, maxUnauthenticatedPerAddress = 2))
+        val a = rawSocketFrom("127.0.0.2", port); val b = rawSocketFrom("127.0.0.3", port)
+        Thread.sleep(200)
+        rawSocketFrom("127.0.0.3", port).use { assertTrue(closedWithin(it, 2_000), "an address already holding as many slots as anyone is turned away") }
+        assertFalse(closedWithin(a, 200)); assertFalse(closedWithin(b, 200))
+        a.close(); b.close()
+    }
+
+    /** Security review, finding 3: refused peers get no SSH byte at all, and the user can see that someone was refused. */
+    @Test fun peersThePeerFilterRefusesAreClosedBeforeAnySshAndCounted() {
+        val (agent, port) = start(SshServerConfig(port = 0, bindAddress = "127.0.0.1", peerFilter = PeerFilter { _, remote -> remote.hostAddress != "127.0.0.2" }))
+        rawSocketFrom("127.0.0.2", port).use { s -> assertEquals(-1, s.getInputStream().read(), "closed without the SSH banner") }
+        val ssh = agent.status.ssh!!
+        assertEquals(1, ssh.refusedPeers); assertEquals("127.0.0.2", ssh.lastRefusedPeer)
+        assertEquals(0, authed(port).runShell(request(Action.GET_DATA, ::getData)).exitStatus, "an accepted peer is served")
+    }
+
+    /** Every other test here connects over loopback with the default filter, which is what proves loopback is accepted. */
+    @Test fun theDefaultPeerFilterAllowsLocalNetworksOnly() {
+        assertEquals(PeerFilter.LOCAL_NETWORKS, SshServerConfig().peerFilter)
+        assertEquals(0, start().second.let { authed(it) }.runShell(request(Action.GET_DATA, ::getData)).exitStatus)
     }
 
     /** Regression: pre-auth peers shared the one connection budget with the hub. */
@@ -339,5 +393,58 @@ class SshServerTest {
         assertEquals(32L, keyFile.length())
         assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(keyFile.toPath())))
         assertEquals(listOf("ssh_host_key"), dataDir.list()!!.filter { it.startsWith("ssh_host_key") }, "no temp file left behind")
+    }
+
+    // ------------------------------------------------------------------------------------- strict key exchange
+
+    /** Security review, finding 4 (Terrapin, CVE-2023-48795): strict KEX is offered, and used with a client that offers it. */
+    @Test fun strictKexIsOfferedAndUsedWhenTheClientOffersIt() {
+        val (_, port) = start()
+        val c = client(port)
+        assertTrue(c.serverOfferedStrict, "server lists kex-strict-s-v00@openssh.com")
+        assertTrue(c.strictActive)
+        assertTrue(c.authenticate(hubKey), "sequence numbers restarted at 0 on both sides, or the first encrypted packet would fail its MAC")
+        repeat(2) { assertEquals(0, c.runShell(request(Action.GET_DATA, ::getData)).exitStatus) }
+    }
+
+    @Test fun clientsWithoutStrictKexStillWork() {
+        val (_, port) = start()
+        val c = TestSshClient("127.0.0.1", port, strictKex = false).also { clients += it }.connect()
+        assertFalse(c.strictActive)
+        assertTrue(c.authenticate(hubKey))
+        assertEquals(0, c.runShell(request(Action.GET_DATA, ::getData)).exitStatus)
+    }
+
+    /** Terrapin's trick is an extra packet before NEWKEYS that shifts the sequence numbers; strict mode refuses any. */
+    @Test fun strictKexRefusesExtraPacketsDuringTheKeyExchange() {
+        val (_, port) = start()
+        for ((beforeKexInit, beforeEcdhInit) in listOf(true to false, false to true)) {
+            val what = if (beforeKexInit) "IGNORE before KEXINIT" else "IGNORE before KEX_ECDH_INIT"
+            val strict = TestSshClient("127.0.0.1", port, strictKex = true, ignoreBeforeKexInit = beforeKexInit, ignoreBeforeEcdhInit = beforeEcdhInit).also { clients += it }
+            assertFailsWith<java.io.IOException>("strict: $what must end the connection") { strict.connect() }
+            // Without strict KEX an IGNORE there is legal (RFC 4253 section 11.2) and the connection works as before.
+            val lax = TestSshClient("127.0.0.1", port, strictKex = false, ignoreBeforeKexInit = beforeKexInit, ignoreBeforeEcdhInit = beforeEcdhInit).also { clients += it }.connect()
+            assertTrue(lax.authenticate(hubKey), "non-strict: $what is tolerated")
+        }
+    }
+
+    /** No re-keying: the connection must end before the 32-bit sequence number (the cipher nonce) could repeat. */
+    @Test fun connectionEndsWhenThePacketLimitForOneKeyIsReached() {
+        val config = AgentConfig(hubUrl = null, token = "", hubPublicKeys = hubKey.authorizedKeysLine(), dataDir = dataDir,
+            experimentalSshServer = SshServerConfig(port = 0, bindAddress = "127.0.0.1"))
+        val server = dev.beszel.core.ssh.SshAgentServer(config, config.experimentalSshServer!!, dev.beszel.core.proto.AgentCore(config, FakeStatsProvider(), onGetDataServed = {}),
+            object : dev.beszel.core.ssh.SshAgentServer.Host { override fun onStatus(s: SshStatus) {}; override fun onRequestServed(action: Int) {} },
+            maxPacketsPerKey = 40)
+        server.start()
+        try {
+            val c = TestSshClient("127.0.0.1", server.boundPort).also { clients += it }.connect()
+            assertTrue(c.authenticate(hubKey))
+            var served = 0
+            val ended = (1..30).firstOrNull {
+                try { if (c.runShell(request(Action.GET_DATA, ::getData)).exitStatus == 0) served++; false } catch (e: Exception) { true }
+            }
+            assertNotNull(ended, "the server must hang up; 30 sessions are far more than 40 packets per direction")
+            assertTrue(served in 1..10, "served $served sessions before the limit")
+        } finally { server.stop() }
     }
 }

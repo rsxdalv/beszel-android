@@ -104,24 +104,37 @@ Blocks the calling thread (never the main thread), creates and releases its own 
 * Non-finite readings (NaN/Infinity) from the `StatsProvider` are sent as 0 so one bad sensor cannot make the hub reject the record.
 
 ## 3. SSH server (hub dials the phone) - EXPERIMENTAL
-`AgentConfig(experimentalSshServer = SshServerConfig(port = 45876, bindAddress = "0.0.0.0", idleTimeoutMs = 70_000, maxConnections = 4))`,
+`AgentConfig(experimentalSshServer = SshServerConfig(port = 45876, bindAddress = "0.0.0.0", idleTimeoutMs = 70_000, maxConnections = 4, peerFilter = PeerFilter.LOCAL_NETWORKS))`,
 used with or without `hubUrl` (`hubUrl = null` = SSH only, then the supervisor does nothing and `start()` only opens the listener).
 The hub must be able to reach the phone (same LAN/VPN); add the system in the hub with the phone's IP and port.
 * Offers exactly what the hub is configured with: `curve25519-sha256`, `ssh-ed25519` host key, `chacha20-poly1305@openssh.com`, auth
   `publickey` for the configured hub key(s) only. No pty, no exec, no env, no forwarding, no subsystems; only `session` + `shell`.
   Server version `SSH-2.0-beszel_<agentVersion>`. 70 s idle timeout, max 6 authentication attempts (key queries count), and an **absolute** login deadline
-  (`loginTimeoutMs`, 30 s from accept, handshake + auth together, so dripping bytes cannot extend it). Peers still in the handshake have
-  their own small budget (`maxUnauthenticated`, default 2) independent of `maxConnections` (authenticated connections, default 4), so
-  they cannot crowd out the hub's established session; while both unauthenticated slots are busy a *new* hub connection waits until
-  one frees up (<= 30 s). An `accept()` error (EMFILE...) is logged, backed off and retried; a connection that fails to set up only
-  drops that connection. The registration message reports the actually bound SSH port (also for `port = 0`).
+  (`loginTimeoutMs`, 30 s from accept, handshake + auth together, so dripping bytes cannot extend it). An `accept()` error (EMFILE...)
+  is logged, backed off and retried; a connection that fails to set up only drops that connection. The registration message reports the
+  actually bound SSH port (also for `port = 0`).
+* **Who may connect** (`peerFilter`): checked on the accepted socket before any SSH byte; a refused peer is closed unanswered, counted in
+  `status.ssh.refusedPeers` / `lastRefusedPeer` and logged (at most once per second). Default `PeerFilter.LOCAL_NETWORKS`: loopback,
+  RFC 1918, 100.64/10 (CGNAT, Tailscale), IPv4/IPv6 link-local and fc00::/7; `PeerFilter.ANY` accepts everyone. The Android app adds a
+  "not over mobile data" check, because carriers put other subscribers in those private ranges (APP.md, section 3).
+* **Pending-connection budget**: peers that have not authenticated yet get `maxUnauthenticated` slots (default 8), independent of
+  `maxConnections` (authenticated connections, default 4), and one address holds at most `maxUnauthenticatedPerAddress` (default 2; an
+  IPv6 /64 counts as one address). When the budget is full, a newcomer takes the slot of the oldest pending connection of the address
+  holding the most slots, if that address holds more than the newcomer's; otherwise the newcomer is closed. So idle or dripping
+  connections from one address can never keep the hub out, and peers on equal footing do not knock each other out. A connection that
+  authenticates at the moment it would be evicted is left alone.
+* **Strict key exchange** (`kex-strict-s-v00@openssh.com`, the Terrapin / CVE-2023-48795 countermeasure) is offered and used whenever the
+  client offers `kex-strict-c-v00@openssh.com` (Go x/crypto >= 0.17, so every supported hub; OpenSSH >= 9.6): the client's KEXINIT must
+  be its first packet, nothing but key exchange messages (not even IGNORE) may arrive before NEWKEYS, and each direction's sequence
+  number restarts at 0 after its NEWKEYS. Older clients get the previous behaviour. Re-keying is not supported, so a connection is closed
+  before either direction sends 2^31 packets under one key (the 32-bit sequence number is the cipher nonce and must never repeat).
 * Per session (like `agent/server.go`), gated by the hub version in the client's version string: hub >= 0.13: one CBOR `HubRequest` on
   stdin -> one `AgentResponse` on stdout, `exit-status` 0 (CheckFingerprint -> Error "unsupported action"; unparsable request ->
   one-shot payload); hub 0.12.x: bare CBOR `CombinedData` without a request; hub < 0.12 would get JSON in the Go agent - **not
   implemented**, the session ends with exit status 1 (those hubs cannot render modern data anyway).
 * Differences to the Go agent: it listens always while started (Go only listens while the WebSocket is down); a bind failure is
   reported in `status.ssh.lastError` (not thrown); host key persisted in `dataDir/ssh_host_key` (written owner-only via a 0600 temp file + atomic rename; a corrupt file is replaced with a warning in the log).
-* **Library verdict**: custom ~760-line implementation (`core/ssh/`), because Apache MINA SSHD is not credible on Android. Evidence
+* **Library verdict**: custom ~940-line implementation (`core/ssh/`), because Apache MINA SSHD is not credible on Android. Evidence
   (animal-sniffer 1.24 run of the android-api-level-26 signature over sshd-core+sshd-common 2.12.1, 1018 classes): 165 classes
   reference `org.slf4j` (mandatory dependency), 14 classes reference JDK packages that do not exist on Android (`javax.security.auth.login`,
   `java.rmi`, `javax.management`, `org.ietf.jgss`), 10 reference `net.i2p.crypto.eddsa` and 4 `org.bouncycastle` (optional crypto
@@ -163,9 +176,9 @@ over the same connection; SSH with a foreign key never served.
 
 ## 7. Open issues
 * SSH server unverified on Android; JSON (hub < 0.12) not implemented; hubs < 0.19 unsupported.
-* Not done (reviewer items deliberately skipped): SSH **Terrapin / strict-KEX** (`kex-strict-s-v00@openssh.com`) is not implemented and
-  **client-initiated re-keying** is not supported (a second KEXINIT after authentication is answered with UNIMPLEMENTED, so the peer's re-key fails); the hub never re-keys on
-  its short sessions, but a long-lived hub connection could in principle.
+* SSH **client-initiated re-keying** is not supported (a second KEXINIT after authentication is answered with UNIMPLEMENTED, so the peer's
+  re-key fails, and the connection is closed before the packet limit per key); the hub never re-keys on its short sessions, but a
+  long-lived hub connection could in principle. Strict KEX (Terrapin) is implemented, see section 3.
 * OkHttp 4.12 buffers a WebSocket message before the size check (see Input limits).
 * SLEEPY flapping to `down` and 1 sample per window are hub-side facts.
 * `Info.Hostname` etc. (deprecated fields) are not sent; the hub shows details from `Details` only.

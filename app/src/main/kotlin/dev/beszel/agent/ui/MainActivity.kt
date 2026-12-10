@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
@@ -61,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchRun: MaterialSwitch
     private lateinit var switchKeepAwake: MaterialSwitch
     private lateinit var switchSsh: MaterialSwitch
+    private lateinit var switchSshAnyNetwork: MaterialSwitch
     private lateinit var switchBoot: MaterialSwitch
     private lateinit var groupAlwaysOn: View
     private lateinit var groupSleepy: View
@@ -111,6 +113,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The form holds the token and header secrets: keep them out of screenshots, screen recordings and the recents thumbnail.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(R.layout.activity_main)
         bindViews()
         fillForm(g.settings.load())
@@ -148,6 +152,7 @@ class MainActivity : AppCompatActivity() {
         switchRun = findViewById(R.id.switchRun)
         switchKeepAwake = findViewById(R.id.switchKeepAwake)
         switchSsh = findViewById(R.id.switchSsh)
+        switchSshAnyNetwork = findViewById(R.id.switchSshAnyNetwork)
         switchBoot = findViewById(R.id.switchBoot)
         groupAlwaysOn = findViewById(R.id.groupAlwaysOn)
         groupSleepy = findViewById(R.id.groupSleepy)
@@ -220,6 +225,7 @@ class MainActivity : AppCompatActivity() {
             etLinger.setText(s.sleepyLingerSec.toString())
             switchKeepAwake.isChecked = s.keepCpuAwake
             switchSsh.isChecked = s.sshEnabled
+            switchSshAnyNetwork.isChecked = s.sshAllowAnyNetwork
             switchBoot.isChecked = s.startOnBoot
             selectedIntervalMin = s.sleepyIntervalMin
             val idx = AgentSettings.INTERVAL_CHOICES_MIN.indexOf(s.sleepyIntervalMin)
@@ -249,6 +255,7 @@ class MainActivity : AppCompatActivity() {
             sleepyLingerSec = etLinger.text.toString().trim().toIntOrNull() ?: -1,
             keepCpuAwake = switchKeepAwake.isChecked,
             sshEnabled = switchSsh.isChecked,
+            sshAllowAnyNetwork = switchSshAnyNetwork.isChecked,
             sshPort = etSshPort.text.toString().trim().toIntOrNull() ?: -1,
             startOnBoot = switchBoot.isChecked,
         )
@@ -424,7 +431,10 @@ class MainActivity : AppCompatActivity() {
                 lines += "Last data served: " + (a.lastDataServedAtMs?.let(::fmt) ?: "never")
                 a.connectedSinceMs?.let { lines += "Connected since: ${fmt(it)}" }
                 a.lastError?.let { lines += "Last error: ${StatusText.shortError(a)}" + (a.lastErrorAtMs?.let { t -> " (${fmt(t)})" } ?: "") }
-                a.ssh?.let { lines += "SSH listener (experimental): " + (if (it.listening) "listening on port ${it.port}" else "not listening") + (it.lastError?.let { e -> ", error: $e" } ?: "") }
+                a.ssh?.let {
+                    lines += "SSH listener (experimental): " + (if (it.listening) "listening on port ${it.port}" else "not listening") + (it.lastError?.let { e -> ", error: $e" } ?: "")
+                    if (it.refusedPeers > 0) lines += "SSH: refused ${it.refusedPeers} connection(s) from outside your local networks (last from ${it.lastRefusedPeer})"
+                }
             }
             g.runState.serviceError()?.let { (msg, at) -> if (s.enabled || !live.serviceRunning) lines += "Problem: $msg (${fmt(at)})" }
             if (live.serviceRunning && live.notificationsBlocked) lines += "Notifications are blocked; the service still runs."
