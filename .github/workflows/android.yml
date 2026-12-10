@@ -1,0 +1,166 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the workflow can only read the repo. No job asks for more.
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same SDK pieces the project was built and tested with locally.
+  ANDROID_PLATFORM: "platforms;android-35"
+  ANDROID_BUILD_TOOLS: "build-tools;34.0.0 build-tools;35.0.0"
+
+jobs:
+  build:
+    name: Test, lint, debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          # sdkmanager is not on PATH on GitHub-hosted runners; it lives in the preinstalled SDK.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools" >&2; exit 1; }
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          # shellcheck disable=SC2086
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
+
+      # Hermetic suite: unit tests, Robolectric tests, Android API-26 check, lint, debug APK.
+      # The tests that need a real Beszel hub are skipped here (BESZEL_HUB_URL is not set) - see docs/VERIFICATION.md.
+      - name: Test, check and assemble
+        run: ./gradlew --no-daemon --max-workers=2 :core:test :core:animalsnifferMain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            core/build/reports/tests
+            app/build/reports/tests
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: beszel-agent-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Signed release APK
+    needs: build
+    # Never on pull requests (forks must not get near the signing key), only on main and version tags.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Secrets (Settings > Secrets and variables > Actions) are scoped to the two steps that need them, not the whole job.
+      # If they are not configured the job does nothing.
+      - name: Check signing secrets
+        id: gate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "Signing secrets not configured: skipping the release build." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install Android SDK packages
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          # sdkmanager is not on PATH on GitHub-hosted runners; it lives in the preinstalled SDK.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort | tail -1)"
+          [ -x "$SDKMANAGER" ] || { echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools" >&2; exit 1; }
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          # shellcheck disable=SC2086
+          "$SDKMANAGER" --install "$ANDROID_PLATFORM" $ANDROID_BUILD_TOOLS > /dev/null
+
+      - name: Write keystore
+        if: steps.gate.outputs.run == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
+          {
+            echo "storeFile=release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore/keystore.properties
+
+      - name: Build signed release APK
+        if: steps.gate.outputs.run == 'true'
+        run: ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+
+      - name: Verify signature
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          sha256sum app/build/outputs/apk/release/app-release.apk | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signed APK
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: beszel-agent-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove keystore
+        if: always() && steps.gate.outputs.run == 'true'
+        run: rm -rf keystore
