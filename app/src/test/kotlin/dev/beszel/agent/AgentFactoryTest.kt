@@ -56,6 +56,13 @@ class AgentFactoryTest {
         assertNull(graph.agentFactory.config(s).experimentalSshServer)
     }
 
+    @Test fun onlySleepyModeAnnouncesItsCheckinInterval() {
+        val sleepy = hubSettings(hub, RunMode.SLEEPY) { copy(sleepyIntervalMin = 30, hubHeaders = "X-Test: abc") }
+        assertEquals(listOf("X-Test" to "abc", "X-Beszel-Checkin" to "1800"), graph.agentFactory.config(sleepy).hubHeaders)
+        val alwaysOn = hubSettings(hub, RunMode.ALWAYS_ON) { copy(sleepyIntervalMin = 30) }
+        assertEquals(emptyList<Pair<String, String>>(), graph.agentFactory.config(alwaysOn).hubHeaders)
+    }
+
     @Test fun invalidSettingsThrowConfigExceptionWithoutSecrets() {
         val s = hubSettings(hub) { copy(token = "x".repeat(100)) }
         try {

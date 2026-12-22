@@ -15,7 +15,7 @@
     <string name="mode_always_on">Always on</string>
     <string name="mode_sleepy">Sleepy (periodic)</string>
     <string name="mode_help_always_on">Always on: a foreground service keeps one connection to the hub open and reconnects by itself. The hub shows this phone as up with a sample every minute. A notification stays visible while it runs. Uses more battery.</string>
-    <string name="mode_help_sleepy">Sleepy: nothing runs between windows (no service, no notification, no wake lock). Android wakes the app every N minutes; it connects, answers the hub\'s requests for a few seconds and disconnects. The hub marks the phone as down about 5 seconds after every window and you get roughly one sample per window, so 1-minute charts have gaps. Android may delay windows in Doze or when the app is rarely used.</string>
+    <string name="mode_help_sleepy">Sleepy: nothing runs between windows (no service, no notification, no wake lock). Android wakes the app every N minutes; it connects, answers the hub\'s requests for a few seconds and disconnects. A Beszel Droid hub shows the phone as sleeping between windows; a stock Beszel hub marks it down about 5 seconds after each one. Either way you get roughly one sample per window. Android may delay windows in Doze or when the app is rarely used.</string>
 
     <string name="switch_run_always_on">Run the always-on agent</string>
     <string name="switch_run_sleepy">Schedule sleepy windows</string>

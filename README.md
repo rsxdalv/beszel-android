@@ -31,3 +31,7 @@ export ANDROID_HOME=<sdk with platforms;android-35, build-tools;34.0.0>
 `.github/workflows/android.yml` runs the hermetic test suite, the Android API-26 check, lint and builds a debug APK on every push/PR (artifact: `beszel-agent-debug-apk`).
 On `main` and `v*` tags it also builds a **signed** release APK if you add these repository secrets: `KEYSTORE_BASE64` (`base64 -w0 release.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 The real-hub tests (`BESZEL_HUB_URL`) are not run in CI.
+
+## Beszel Droid hub
+In Sleepy mode the app sends `X-Beszel-Checkin: <seconds>`. A stock Beszel hub ignores it (and shows the phone down between
+windows); the "Beszel Droid" hub fork shows it as sleeping. See `hub-fork/`.

@@ -1,0 +1,1484 @@
+From 6ae116a1c6ec4f372a1e53ff3912874f92e29e57 Mon Sep 17 00:00:00 2001
+From: rsxdalv <rsxdalv@gmail.com>
+Date: Tue, 22 Dec 2026 21:24:02 +0000
+Subject: [PATCH] Beszel Droid: treat periodically connecting devices as
+ healthy while asleep
+
+Agents that send X-Beszel-Checkin on connect (the Android agent in sleepy mode):
+- stay up between check-ins and are marked down only when one is overdue
+- are never SSH-dialled, also after a hub restart or resume from pause
+- have sparse samples rolled up into long range records
+- have time-window alerts judged on the latest sample
+- show as "Sleeping" in the UI, with chart gaps only for missed check-ins
+
+Also adds a Dockerfile, compose file for running next to a stock hub, and
+replaces upstream's release automation with a small CI workflow.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Tvf3XNGBrCKJ2KRyhMgwQB
+---
+ .dockerignore                                 |   4 +
+ .github/CODEOWNERS                            |   2 -
+ .github/dependabot.yml                        |  12 --
+ .github/funding.yml                           |   1 -
+ .github/workflows/ci.yml                      |  23 +++
+ .github/workflows/docker-images.yml           | 145 ------------------
+ .github/workflows/helm-charts.yml             | 109 -------------
+ .github/workflows/inactivity-actions.yml      |  64 --------
+ .github/workflows/release.yml                 |  54 -------
+ .github/workflows/update-helm-charts.yml      | 101 ------------
+ .github/workflows/vulncheck.yml               |  29 ----
+ .gitignore                                    |   3 +
+ DROID.md                                      |  31 ++++
+ Dockerfile                                    |  26 ++++
+ docker-compose.yml                            |  18 +++
+ internal/alerts/alerts_system.go              |   4 +
+ internal/entities/system/system.go            |   3 +
+ internal/hub/agent_connect.go                 |   2 +
+ internal/hub/systems/system.go                |  25 ++-
+ internal/hub/systems/system_checkin.go        | 100 ++++++++++++
+ internal/hub/systems/system_checkin_test.go   |  55 +++++++
+ internal/hub/systems/system_manager.go        |   6 +-
+ internal/hub/ws/ws.go                         |   2 +
+ internal/records/records.go                   |  15 +-
+ internal/records/records_checkin_test.go      |  53 +++++++
+ internal/site/index.html                      |   2 +-
+ internal/site/src/components/login/login.tsx  |   4 +-
+ .../site/src/components/routes/containers.tsx |   2 +-
+ internal/site/src/components/routes/home.tsx  |   2 +-
+ .../site/src/components/routes/monitors.tsx   |   2 +-
+ .../src/components/routes/settings/layout.tsx |   2 +-
+ internal/site/src/components/routes/smart.tsx |   2 +-
+ .../src/components/routes/system/info-bar.tsx |  11 +-
+ .../routes/system/use-system-data.ts          |  11 +-
+ .../systems-table/systems-table-columns.tsx   |   8 +-
+ internal/site/src/lib/utils.ts                |  15 ++
+ internal/site/src/types.d.ts                  |   4 +
+ 37 files changed, 413 insertions(+), 539 deletions(-)
+ delete mode 100644 .github/CODEOWNERS
+ delete mode 100644 .github/dependabot.yml
+ delete mode 100644 .github/funding.yml
+ create mode 100644 .github/workflows/ci.yml
+ delete mode 100644 .github/workflows/docker-images.yml
+ delete mode 100644 .github/workflows/helm-charts.yml
+ delete mode 100644 .github/workflows/inactivity-actions.yml
+ delete mode 100644 .github/workflows/release.yml
+ delete mode 100644 .github/workflows/update-helm-charts.yml
+ delete mode 100644 .github/workflows/vulncheck.yml
+ create mode 100644 DROID.md
+ create mode 100644 Dockerfile
+ create mode 100644 docker-compose.yml
+ create mode 100644 internal/hub/systems/system_checkin.go
+ create mode 100644 internal/hub/systems/system_checkin_test.go
+ create mode 100644 internal/records/records_checkin_test.go
+
+diff --git a/.dockerignore b/.dockerignore
+index 9ded2435..80a1f506 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -46,3 +46,7 @@ Thumbs.db
+ # .NET build artifacts
+ agent/lhm/obj
+ agent/lhm/bin
++
++# compose data dirs
++data-servers
++data-droid
+diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS
+deleted file mode 100644
+index d851681d..00000000
+--- a/.github/CODEOWNERS
++++ /dev/null
+@@ -1,2 +0,0 @@
+-# Everything needs to be reviewed by Hank
+-*   @henrygd
+\ No newline at end of file
+diff --git a/.github/dependabot.yml b/.github/dependabot.yml
+deleted file mode 100644
+index 4105bda9..00000000
+--- a/.github/dependabot.yml
++++ /dev/null
+@@ -1,12 +0,0 @@
+-version: 2
+-updates:
+-  - package-ecosystem: gomod
+-    directory: /
+-    schedule:
+-      interval: weekly
+-
+-  - package-ecosystem: github-actions
+-    directory: /
+-    schedule:
+-      interval: weekly
+-
+diff --git a/.github/funding.yml b/.github/funding.yml
+deleted file mode 100644
+index 008eb884..00000000
+--- a/.github/funding.yml
++++ /dev/null
+@@ -1 +0,0 @@
+-buy_me_a_coffee: henrygd
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 00000000..07ebfbd3
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,23 @@
++name: CI
++on:
++  push:
++    branches: [main]
++  pull_request:
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  test:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 30
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-go@v5
++        with:
++          go-version-file: go.mod
++      - name: Hub tests
++        run: go test -tags='testing no_ui' ./internal/...
++      - name: Docker image builds (web UI + hub)
++        run: docker build -t beszel-droid:ci .
+diff --git a/.github/workflows/docker-images.yml b/.github/workflows/docker-images.yml
+deleted file mode 100644
+index 3ced7e44..00000000
+--- a/.github/workflows/docker-images.yml
++++ /dev/null
+@@ -1,145 +0,0 @@
+-name: Make docker images
+-
+-on:
+-  push:
+-    tags:
+-      - "v*"
+-
+-jobs:
+-  build:
+-    runs-on: ubuntu-latest
+-    strategy:
+-      fail-fast: false
+-      max-parallel: 3
+-      matrix:
+-        include:
+-          # beszel
+-          - image: beszel
+-            dockerfile: ./internal/dockerfile_hub
+-            tags: |
+-              type=raw,value=edge
+-              type=semver,pattern={{version}}
+-              type=semver,pattern={{major}}.{{minor}}
+-              type=semver,pattern={{major}}
+-              type=raw,value={{sha}},enable=${{ github.ref_type != 'tag' }}
+-
+-          # beszel-agent
+-          - image: beszel-agent
+-            dockerfile: ./internal/dockerfile_agent
+-            tags: |
+-              type=raw,value=edge
+-              type=semver,pattern={{version}}
+-              type=semver,pattern={{major}}.{{minor}}
+-              type=semver,pattern={{major}}
+-              type=raw,value={{sha}},enable=${{ github.ref_type != 'tag' }}
+-
+-          # beszel-agent:alpine
+-          - image: beszel-agent
+-            dockerfile: ./internal/dockerfile_agent_alpine
+-            flavor: latest=false
+-            tags: |
+-              type=raw,value=alpine
+-              type=semver,pattern={{version}}-alpine
+-              type=semver,pattern={{major}}.{{minor}}-alpine
+-              type=semver,pattern={{major}}-alpine
+-
+-          # beszel-agent-nvidia
+-          - image: beszel-agent-nvidia
+-            dockerfile: ./internal/dockerfile_agent_nvidia
+-            platforms: linux/amd64,linux/arm64
+-            tags: |
+-              type=raw,value=edge
+-              type=semver,pattern={{version}}
+-              type=semver,pattern={{major}}.{{minor}}
+-              type=semver,pattern={{major}}
+-              type=raw,value={{sha}},enable=${{ github.ref_type != 'tag' }}
+-
+-          # beszel-agent-nvidia:slim
+-          - image: beszel-agent-nvidia
+-            dockerfile: ./internal/dockerfile_agent_nvidia_slim
+-            flavor: latest=false
+-            platforms: linux/amd64,linux/arm64
+-            tags: |
+-              type=raw,value=slim
+-              type=semver,pattern={{version}}-slim
+-              type=semver,pattern={{major}}.{{minor}}-slim
+-              type=semver,pattern={{major}}-slim
+-
+-          # beszel-agent-intel
+-          - image: beszel-agent-intel
+-            dockerfile: ./internal/dockerfile_agent_intel
+-            platforms: linux/amd64
+-            tags: |
+-              type=raw,value=edge
+-              type=semver,pattern={{version}}
+-              type=semver,pattern={{major}}.{{minor}}
+-              type=semver,pattern={{major}}
+-              type=raw,value={{sha}},enable=${{ github.ref_type != 'tag' }}
+-
+-    permissions:
+-      contents: read
+-      packages: write
+-
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v7
+-
+-      - name: Set up bun
+-        uses: oven-sh/setup-bun@v2
+-
+-      - name: Install dependencies
+-        run: bun install --no-save --cwd ./internal/site
+-
+-      - name: Build site
+-        run: bun run --cwd ./internal/site build
+-
+-      - name: Set up QEMU
+-        uses: docker/setup-qemu-action@v4
+-
+-      - name: Set up Docker Buildx
+-        uses: docker/setup-buildx-action@v4
+-
+-      - name: Docker metadata
+-        id: metadata
+-        uses: docker/metadata-action@v6
+-        with:
+-          # Each image is built once and pushed to both registries.
+-          # Docker Hub is skipped when its token is missing (e.g. forks).
+-          images: |
+-            name=henrygd/${{ matrix.image }},enable=${{ secrets.DOCKERHUB_TOKEN != '' }}
+-            name=ghcr.io/${{ github.repository }}/${{ matrix.image }}
+-          # Variant images must not overwrite the standard image's latest tag.
+-          flavor: ${{ matrix.flavor || 'latest=auto' }}
+-          tags: ${{ matrix.tags }}
+-
+-      # https://github.com/docker/login-action
+-      - name: Login to Docker Hub
+-        env:
+-          password_secret_exists: ${{ secrets.DOCKERHUB_TOKEN != '' && 'true' || 'false' }}
+-        if: github.event_name != 'pull_request' && env.password_secret_exists == 'true'
+-        uses: docker/login-action@v4
+-        with:
+-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+-
+-      - name: Login to GitHub Container Registry
+-        if: github.event_name != 'pull_request'
+-        uses: docker/login-action@v4
+-        with:
+-          registry: ghcr.io
+-          username: ${{ github.actor }}
+-          password: ${{ secrets.GITHUB_TOKEN }}
+-
+-      # Build and push Docker image with Buildx (don't push on PR)
+-      # https://github.com/docker/build-push-action
+-      - name: Build and push Docker image
+-        uses: docker/build-push-action@v7
+-        with:
+-          context: ./
+-          file: ${{ matrix.dockerfile }}
+-          platforms: ${{ matrix.platforms || 'linux/amd64,linux/arm64,linux/arm/v6,linux/arm/v7' }}
+-          push: ${{ github.ref_type == 'tag' }}
+-          provenance: mode=max
+-          sbom: true
+-          tags: ${{ steps.metadata.outputs.tags }}
+-          labels: ${{ steps.metadata.outputs.labels }}
+diff --git a/.github/workflows/helm-charts.yml b/.github/workflows/helm-charts.yml
+deleted file mode 100644
+index 4d80fc30..00000000
+--- a/.github/workflows/helm-charts.yml
++++ /dev/null
+@@ -1,109 +0,0 @@
+-name: Helm charts
+-
+-on:
+-  pull_request:
+-    paths:
+-      - "supplemental/helm/**"
+-  push:
+-    branches:
+-      - main
+-    paths:
+-      - "supplemental/helm/**"
+-
+-permissions:
+-  contents: read
+-  packages: write
+-
+-env:
+-  OCI_REGISTRY: ghcr.io/henrygd/beszel-charts
+-
+-jobs:
+-  changes:
+-    name: Detect changed charts
+-    runs-on: ubuntu-latest
+-    outputs:
+-      charts: ${{ steps.changes.outputs.charts }}
+-
+-    steps:
+-      - name: Checkout repository
+-        uses: actions/checkout@v7
+-        with:
+-          fetch-depth: 0
+-
+-      - name: Detect changed charts
+-        id: changes
+-        env:
+-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+-        run: |
+-          charts=()
+-
+-          for name in beszel-agent beszel-hub; do
+-            path="supplemental/helm/$name"
+-            if ! git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- "$path"; then
+-              charts+=("$name|$path")
+-            fi
+-          done
+-
+-          printf '%s\n' "${charts[@]}" \
+-            | jq -Rsc 'split("\n") | map(select(length > 0) | split("|") | {name: .[0], path: .[1]})' \
+-            | xargs -0 printf 'charts=%s\n' >> "$GITHUB_OUTPUT"
+-
+-  validate-and-publish:
+-    name: ${{ github.event_name == 'push' && 'Publish' || 'Validate' }} ${{ matrix.chart.name }}
+-    needs: changes
+-    if: needs.changes.outputs.charts != '[]'
+-    runs-on: ubuntu-latest
+-    strategy:
+-      fail-fast: false
+-      matrix:
+-        chart: ${{ fromJSON(needs.changes.outputs.charts) }}
+-
+-    steps:
+-      - name: Checkout repository
+-        uses: actions/checkout@v7
+-
+-      - name: Set up Helm
+-        uses: azure/setup-helm@v5
+-
+-      - name: Lint chart
+-        run: helm lint "${{ matrix.chart.path }}" --set env.KEY=ci-placeholder
+-
+-      - name: Render chart
+-        run: helm template "${{ matrix.chart.name }}" "${{ matrix.chart.path }}" --set env.KEY=ci-placeholder > /dev/null
+-
+-      - name: Package chart
+-        id: package
+-        env:
+-          CHART_NAME: ${{ matrix.chart.name }}
+-          CHART_PATH: ${{ matrix.chart.path }}
+-        run: |
+-          version=$(awk '/^version:/ { print $2 }' "$CHART_PATH/Chart.yaml")
+-          test -n "$version"
+-
+-          mkdir -p .helm-packages
+-          helm package "$CHART_PATH" --destination .helm-packages
+-
+-          package=".helm-packages/${CHART_NAME}-${version}.tgz"
+-          test -f "$package"
+-          echo "version=$version" >> "$GITHUB_OUTPUT"
+-          echo "package=$package" >> "$GITHUB_OUTPUT"
+-
+-      - name: Log in to GHCR
+-        env:
+-          GITHUB_TOKEN: ${{ github.token }}
+-        run: echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+-
+-      - name: Check chart version is unpublished
+-        env:
+-          CHART_NAME: ${{ matrix.chart.name }}
+-          CHART_VERSION: ${{ steps.package.outputs.version }}
+-        run: |
+-          chart="oci://${OCI_REGISTRY}/${CHART_NAME}"
+-          if helm show chart "$chart" --version "$CHART_VERSION" > /dev/null 2>&1; then
+-            echo "${CHART_NAME} ${CHART_VERSION} is already published. Bump version in Chart.yaml." >&2
+-            exit 1
+-          fi
+-
+-      - name: Publish chart
+-        if: github.event_name == 'push'
+-        run: helm push "${{ steps.package.outputs.package }}" "oci://${OCI_REGISTRY}"
+diff --git a/.github/workflows/inactivity-actions.yml b/.github/workflows/inactivity-actions.yml
+deleted file mode 100644
+index b49f980c..00000000
+--- a/.github/workflows/inactivity-actions.yml
++++ /dev/null
+@@ -1,64 +0,0 @@
+-name: 'Issue and PR Maintenance'
+-
+-on:
+-  schedule:
+-    - cron: '0 0 * * *'   # runs at midnight UTC
+-  workflow_dispatch:
+-
+-permissions:
+-  actions: write
+-  issues: write
+-  pull-requests: write
+-
+-jobs:
+-  lock-inactive:
+-    name: Lock Inactive Issues
+-    runs-on: ubuntu-24.04
+-    steps:
+-      - uses: klaasnicolaas/action-inactivity-lock@v2.0.1
+-        id: lock
+-        with:
+-          days-inactive-issues: 14
+-          lock-reason-issues: ""
+-          # Action can not skip PRs, set it to 100 years to cover it.
+-          days-inactive-prs: 36524
+-          lock-reason-prs: ""
+-
+-  close-stale:
+-    name: Close Stale Issues
+-    runs-on: ubuntu-24.04
+-    steps:
+-      - name: Close Stale Issues
+-        uses: actions/stale@v11
+-        with:
+-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+-
+-          # Messaging
+-          stale-issue-message: >
+-            👋 This issue has been automatically marked as stale due to inactivity.
+-            If this issue is still relevant, please comment to keep it open.
+-            Without activity, it will be closed in 7 days.
+-
+-          close-issue-message: >
+-            🔒 This issue has been automatically closed due to prolonged inactivity.
+-            Feel free to open a new issue if you have further questions or concerns.
+-
+-          # Timing
+-          days-before-issue-stale: 14
+-          days-before-issue-close: 7
+-          # Action can not skip PRs, set it to 100 years to cover it.
+-          days-before-pr-stale: 36524
+-
+-          # Max issues to process before early exit. Next run resumes from cache. GH API limit: 5000.
+-          operations-per-run: 1500
+-
+-          # Labels
+-          stale-issue-label: 'stale'
+-          remove-stale-when-updated: true
+-          any-of-labels: 'awaiting-requester'
+-          exempt-issue-labels: 'enhancement' 
+-
+-          # Exemptions
+-          exempt-assignees: true
+-
+-          exempt-milestones: true
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+deleted file mode 100644
+index d208eb35..00000000
+--- a/.github/workflows/release.yml
++++ /dev/null
+@@ -1,54 +0,0 @@
+-name: Make release and binaries
+-
+-on:
+-  push:
+-    tags:
+-      - "v*"
+-
+-permissions:
+-  contents: write
+-
+-jobs:
+-  goreleaser:
+-    runs-on: ubuntu-latest
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v7
+-        with:
+-          fetch-depth: 0
+-
+-      - name: Set up bun
+-        uses: oven-sh/setup-bun@v2
+-
+-      - name: Install dependencies
+-        run: bun install --no-save --cwd ./internal/site
+-
+-      - name: Build site
+-        run: bun run --cwd ./internal/site build
+-
+-      - name: Set up Go
+-        uses: actions/setup-go@v7
+-        with:
+-          go-version: stable
+-
+-      - name: Set up .NET
+-        uses: actions/setup-dotnet@v6
+-        with:
+-          dotnet-version: "9.0.x"
+-
+-      - name: Build .NET LHM executable for Windows sensors
+-        run: |
+-          dotnet build -c Release ./agent/lhm/beszel_lhm.csproj
+-        shell: bash
+-
+-      - name: GoReleaser beszel
+-        uses: goreleaser/goreleaser-action@v7
+-        with:
+-          workdir: ./
+-          distribution: goreleaser
+-          version: latest
+-          args: release --clean
+-        env:
+-          GITHUB_TOKEN: ${{ secrets.TOKEN || secrets.GITHUB_TOKEN }}
+-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+-          IS_FORK: ${{ github.repository_owner != 'henrygd' }}
+diff --git a/.github/workflows/update-helm-charts.yml b/.github/workflows/update-helm-charts.yml
+deleted file mode 100644
+index f82931e5..00000000
+--- a/.github/workflows/update-helm-charts.yml
++++ /dev/null
+@@ -1,101 +0,0 @@
+-name: Update Helm charts
+-
+-on:
+-  release:
+-    types:
+-      - published
+-
+-permissions:
+-  contents: write
+-  pull-requests: write
+-
+-concurrency:
+-  group: update-helm-charts
+-  cancel-in-progress: false
+-
+-jobs:
+-  update:
+-    name: Propose chart update
+-    if: ${{ github.repository_owner == 'henrygd' && startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease }}
+-    runs-on: ubuntu-latest
+-    env:
+-      BRANCH: automation/update-helm-app-version
+-      RELEASE_TAG: ${{ github.event.release.tag_name }}
+-      AUTOMATION_TOKEN: ${{ secrets.CR_TOKEN || github.token }}
+-
+-    steps:
+-      - name: Checkout main
+-        uses: actions/checkout@v7
+-        with:
+-          ref: main
+-          token: ${{ env.AUTOMATION_TOKEN }}
+-
+-      - name: Update chart versions
+-        id: update
+-        run: |
+-          version="${RELEASE_TAG#v}"
+-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+-            echo "Unsupported software release version: $version" >&2
+-            exit 1
+-          fi
+-
+-          changed=false
+-          for chart in supplemental/helm/beszel-agent supplemental/helm/beszel-hub; do
+-            current_app_version=$(awk -F '"' '/^appVersion:/ { print $2 }' "$chart/Chart.yaml")
+-            if [[ "$current_app_version" == "$version" ]]; then
+-              echo "$chart already uses appVersion $version"
+-              continue
+-            fi
+-
+-            newest_version=$(printf '%s\n' "$current_app_version" "$version" | sort -V | tail -n 1)
+-            if [[ "$newest_version" != "$version" ]]; then
+-              echo "Skipping stale update of $chart from $current_app_version to $version"
+-              continue
+-            fi
+-
+-            chart_version=$(awk '/^version:/ { print $2 }' "$chart/Chart.yaml")
+-            if [[ ! "$chart_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+-              echo "Unsupported chart version in $chart/Chart.yaml: $chart_version" >&2
+-              exit 1
+-            fi
+-            next_chart_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+-
+-            NEW_APP_VERSION="$version" NEW_CHART_VERSION="$next_chart_version" \
+-              perl -pi -e 's/^appVersion:.*$/appVersion: "$ENV{NEW_APP_VERSION}"/; s/^version:.*$/version: $ENV{NEW_CHART_VERSION}/' \
+-              "$chart/Chart.yaml"
+-            OLD_APP_VERSION="$current_app_version" NEW_APP_VERSION="$version" \
+-              perl -pi -e 's/\Q$ENV{OLD_APP_VERSION}\E/$ENV{NEW_APP_VERSION}/g' "$chart/README.md"
+-
+-            echo "$chart: appVersion $current_app_version -> $version, chart $chart_version -> $next_chart_version"
+-            changed=true
+-          done
+-
+-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+-
+-      - name: Open or update pull request
+-        if: steps.update.outputs.changed == 'true'
+-        env:
+-          GH_TOKEN: ${{ env.AUTOMATION_TOKEN }}
+-        run: |
+-          version="${RELEASE_TAG#v}"
+-          title="chore(helm): update app version to ${version}"
+-          body="Updates the Helm charts for [Beszel ${version}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}) and bumps their chart patch versions. Merging this pull request publishes the updated charts to GHCR."
+-
+-          git config user.name "github-actions[bot]"
+-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+-          git checkout -B "$BRANCH"
+-          git add supplemental/helm/beszel-agent/Chart.yaml \
+-            supplemental/helm/beszel-agent/README.md \
+-            supplemental/helm/beszel-hub/Chart.yaml \
+-            supplemental/helm/beszel-hub/README.md
+-          git commit -m "$title"
+-
+-          git fetch origin "$BRANCH" || true
+-          git push --force-with-lease origin "HEAD:refs/heads/${BRANCH}"
+-
+-          pr_number=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number')
+-          if [[ -n "$pr_number" ]]; then
+-            gh pr edit "$pr_number" --title "$title" --body "$body"
+-          else
+-            gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"
+-          fi
+diff --git a/.github/workflows/vulncheck.yml b/.github/workflows/vulncheck.yml
+deleted file mode 100644
+index 74625052..00000000
+--- a/.github/workflows/vulncheck.yml
++++ /dev/null
+@@ -1,29 +0,0 @@
+-# https://github.com/minio/minio/blob/master/.github/workflows/vulncheck.yml
+-
+-name: VulnCheck
+-on:
+-  push:
+-    branches:
+-      - main
+-
+-permissions:
+-  contents: read # to fetch code (actions/checkout)
+-
+-jobs:
+-  vulncheck:
+-    name: VulnCheck
+-    runs-on: ubuntu-latest
+-    steps:
+-      - name: Check out code into the Go module directory
+-        uses: actions/checkout@v7
+-      - name: Set up Go
+-        uses: actions/setup-go@v7
+-        with:
+-          go-version: stable
+-          # cached: false
+-      - name: Get official govulncheck
+-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+-        shell: bash
+-      - name: Run govulncheck
+-        run: govulncheck -show verbose ./...
+-        shell: bash
+diff --git a/.gitignore b/.gitignore
+index 432f7926..af92d9bf 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -22,3 +22,6 @@ agent/lhm/bin
+ dockerfile_agent_dev
+ .cr-release-packages
+ .tmp
++
++data-servers/
++data-droid/
+diff --git a/DROID.md b/DROID.md
+new file mode 100644
+index 00000000..0d73c5b8
+--- /dev/null
++++ b/DROID.md
+@@ -0,0 +1,31 @@
++# Beszel Droid
++
++A small fork of [Beszel](https://github.com/henrygd/beszel) v0.21.2 (MIT) whose hub expects devices that sleep:
++Android phones and tablets running the
++[Beszel Android agent](https://github.com/rsxdalv/beszel-android) 0.2.0+ in Sleepy mode.
++
++## What differs from upstream
++An agent that sends `X-Beszel-Checkin: <seconds>` on connect is treated as periodic. Everyone else behaves as upstream.
++
++| | upstream | this fork, periodic device |
++|---|---|---|
++| Disconnect | down after ~5 s, then SSH is tried | stays up ("Sleeping", blue dot); never SSH-dialled |
++| Down | on disconnect | only when a check-in is overdue: `interval * 3 + 5 min` |
++| Long-range charts | need near-continuous 1-minute samples | rolled up from whatever samples exist |
++| Chart lines | break after a 90 s gap | break only after a missed check-in |
++| Alerts "for N minutes" | average over the window | judged on the latest sample |
++| Live (1 min) view | available | not offered |
++
++Tune with `CHECKIN_GRACE_FACTOR` and `CHECKIN_GRACE_SLACK` (e.g. `5m`). Android can delay a wake-up by a long time
++in deep Doze; raise the factor if a healthy phone is reported down.
++
++## Run it next to your server hub
++```bash
++docker compose up -d --build
++```
++Stock Beszel (servers) is on port 8090, Beszel Droid (devices) on 8091. In the phone app use the 8091 URL, with the
++public key and token from that hub's "Add System" dialog.
++
++## Keeping up with upstream
++The changes are a few commits on top of an upstream tag: rebase them onto the next one.
++Don't use the built-in `beszel update` command; it would replace this hub with the upstream binary.
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 00000000..47c81713
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,26 @@
++# Beszel Droid hub: builds the web UI and the hub from this source tree.
++FROM --platform=$BUILDPLATFORM oven/bun:1 AS site
++WORKDIR /site
++COPY internal/site/package.json internal/site/bun.lock ./
++RUN bun install --frozen-lockfile
++COPY internal/site ./
++RUN bun run build
++
++FROM --platform=$BUILDPLATFORM golang:alpine AS builder
++RUN apk add --no-cache ca-certificates
++WORKDIR /app
++COPY go.mod go.sum ./
++RUN go mod download
++COPY . ./
++COPY --from=site /site/dist ./internal/site/dist
++ARG TARGETOS TARGETARCH TARGETVARIANT
++RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
++    go build -ldflags "-w -s" -o /beszel ./internal/cmd/hub
++
++FROM scratch
++COPY --from=builder /beszel /
++COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
++VOLUME ["/beszel_data"]
++EXPOSE 8090
++ENTRYPOINT ["/beszel"]
++CMD ["serve", "--http=0.0.0.0:8090"]
+diff --git a/docker-compose.yml b/docker-compose.yml
+new file mode 100644
+index 00000000..c432d64c
+--- /dev/null
++++ b/docker-compose.yml
+@@ -0,0 +1,18 @@
++# Two hubs side by side: stock Beszel for servers, Beszel Droid for Android devices.
++services:
++  beszel-servers:
++    image: henrygd/beszel:0.21.2
++    restart: unless-stopped
++    ports: ["8090:8090"]
++    volumes: ["./data-servers:/beszel_data"]
++
++  beszel-droid:
++    build: .
++    image: beszel-droid:local
++    restart: unless-stopped
++    ports: ["8091:8090"]
++    volumes: ["./data-droid:/beszel_data"]
++    # environment:
++    #   APP_URL: http://YOUR-HOST:8091      # used for links in alert notifications
++    #   CHECKIN_GRACE_FACTOR: "3"           # a phone is down after interval * factor + slack
++    #   CHECKIN_GRACE_SLACK: "5m"
+diff --git a/internal/alerts/alerts_system.go b/internal/alerts/alerts_system.go
+index e490ee70..8a6e3e92 100644
+--- a/internal/alerts/alerts_system.go
++++ b/internal/alerts/alerts_system.go
+@@ -138,6 +138,10 @@ func (am *AlertManager) HandleSystemAlerts(systemRecord *core.Record, data *syst
+ 		}
+ 
+ 		min := max(1, alertData.Min)
++		// A periodic system rarely has samples inside the window, so judge the latest one.
++		if data.Info.CheckinInterval > 0 {
++			min = 1
++		}
+ 
+ 		alert := SystemAlertData{
+ 			systemRecord: systemRecord,
+diff --git a/internal/entities/system/system.go b/internal/entities/system/system.go
+index 49caecd6..e9aef149 100644
+--- a/internal/entities/system/system.go
++++ b/internal/entities/system/system.go
+@@ -196,6 +196,9 @@ type Info struct {
+ 	PackageUpdates []uint16           `json:"pu,omitempty" cbor:"25,keyasint,omitempty"`  // [totalUpdates, securityUpdates] (security omitted if unknown)
+ 	WiFi           map[string]WiFi    `json:"wf,omitempty" cbor:"26,keyasint,omitempty"`  // connected Wi-Fi interfaces
+ 	SystemdLogs    bool               `json:"jl,omitzero" cbor:"27,keyasint,omitempty"`   // agent can read the system journal
++	// Set by the hub, never by the agent, for agents that only connect periodically.
++	CheckinInterval uint32 `json:"ci,omitzero" cbor:"-"` // seconds
++	LastCheckin     int64  `json:"lc,omitzero" cbor:"-"` // unix seconds
+ }
+ 
+ // Data that does not change during process lifetime and is not needed in All Systems table
+diff --git a/internal/hub/agent_connect.go b/internal/hub/agent_connect.go
+index f78981be..392432b1 100644
+--- a/internal/hub/agent_connect.go
++++ b/internal/hub/agent_connect.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/henrygd/beszel/internal/common"
+ 	"github.com/henrygd/beszel/internal/hub/expirymap"
++	"github.com/henrygd/beszel/internal/hub/systems"
+ 	"github.com/henrygd/beszel/internal/hub/ws"
+ 
+ 	"ganigeorgiev.com/pocketbase/dbx"
+@@ -104,6 +105,7 @@ func (acr *agentConnectRequest) agentConnect() (err error) {
+ // SSH key signature, then adds the system to the system manager.
+ func (acr *agentConnectRequest) verifyWsConn(conn *gws.Conn, fpRecords []ws.FingerprintRecord) (err error) {
+ 	wsConn := ws.NewWsConnection(conn, acr.agentSemVer)
++	wsConn.CheckinInterval = systems.ParseCheckinInterval(acr.req.Header.Get(systems.CheckinHeader))
+ 
+ 	// must set wsConn in connection store before the read loop
+ 	conn.Session().Store("wsConn", wsConn)
+diff --git a/internal/hub/systems/system.go b/internal/hub/systems/system.go
+index bbd6514b..316196d7 100644
+--- a/internal/hub/systems/system.go
++++ b/internal/hub/systems/system.go
+@@ -60,6 +60,11 @@ type System struct {
+ 	zfsFetching    atomic.Bool                    // True if ZFS pools are currently being fetched
+ 	zfsInterval    time.Duration                  // Interval for periodic ZFS detail data updates
+ 
++	// Reporting schedule of a periodic agent, zero if it stays connected. Set
++	// before the updater starts. See system_checkin.go.
++	checkinInterval time.Duration
++	lastCheckin     time.Time
++
+ 	// A fresh connection needs a full monitor configuration sync.
+ 	monitorsNeedSync atomic.Bool
+ 	// Serialize persistence from scheduled updates and resumes through commit.
+@@ -124,6 +129,7 @@ func (sys *System) StartUpdater() {
+ 		if !waitForContext(sys.ctx, 11*time.Second) {
+ 			return
+ 		}
++		sys.restoreCheckin()
+ 
+ 	}
+ 
+@@ -150,7 +156,10 @@ func (sys *System) StartUpdater() {
+ 		case <-downChan:
+ 			sys.WsConn = nil
+ 			downChan = nil
+-			_ = sys.setDown(nil)
++			// A periodic agent disconnects on purpose; update() handles overdue.
++			if !sys.isPeriodic() {
++				_ = sys.setDown(nil)
++			}
+ 		case <-jitter:
+ 			sys.updateTicker.Reset(time.Duration(interval) * time.Millisecond)
+ 			if err := sys.update(); err != nil {
+@@ -166,6 +175,9 @@ func (sys *System) update() error {
+ 		sys.handlePaused()
+ 		return nil
+ 	}
++	if sys.asleep() {
++		return sys.overdueError(time.Now())
++	}
+ 	options := common.DataRequestOptions{
+ 		CacheTimeMs: uint16(interval),
+ 	}
+@@ -191,6 +203,11 @@ func (sys *System) update() error {
+ 	// ensure deprecated fields from older agents are migrated to current fields
+ 	migrateDeprecatedFields(data, !sys.detailsFetched.Load())
+ 	sys.data = data
++	if sys.isPeriodic() {
++		sys.lastCheckin = time.Now()
++		data.Info.CheckinInterval = uint32(sys.checkinInterval / time.Second)
++		data.Info.LastCheckin = sys.lastCheckin.Unix()
++	}
+ 
+ 	// create system records
+ 	_, err = sys.createRecords(data)
+@@ -757,6 +774,9 @@ func shouldCloseWebSocket(err error) bool {
+ // updater and on-demand requests and connects lazily.
+ // It returns errSSHDisabled if DISABLE_SSH is set on the hub.
+ func (sys *System) getSSHTransport() (*transport.SSHTransport, error) {
++	if sys.isPeriodic() {
++		return nil, errAgentAsleep
++	}
+ 	if sshFallbackDisabled() {
+ 		return nil, errSSHDisabled
+ 	}
+@@ -819,6 +839,9 @@ func (sys *System) fetchDataFromAgent(options common.DataRequestOptions) (*syste
+ 		// close the WebSocket connection if error and try SSH
+ 		sys.closeWebSocketConnection()
+ 	}
++	if sys.isPeriodic() {
++		return nil, errAgentAsleep
++	}
+ 
+ 	sshData, err := sys.fetchDataViaSSH(options)
+ 	if err != nil {
+diff --git a/internal/hub/systems/system_checkin.go b/internal/hub/systems/system_checkin.go
+new file mode 100644
+index 00000000..b43a195c
+--- /dev/null
++++ b/internal/hub/systems/system_checkin.go
+@@ -0,0 +1,100 @@
++package systems
++
++// Periodic ("sleeping") systems.
++//
++// A battery powered agent, such as a phone, connects on a schedule, reports and
++// disconnects again. It announces its schedule with the check-in header. The hub
++// then treats a closed connection as normal and only marks the system down once a
++// check-in is overdue.
++
++import (
++	"errors"
++	"fmt"
++	"strconv"
++	"time"
++
++	"github.com/henrygd/beszel/internal/hub/utils"
++)
++
++const (
++	// CheckinHeader is the WebSocket handshake header carrying the agent's
++	// reporting interval in seconds.
++	CheckinHeader = "X-Beszel-Checkin"
++
++	minCheckinInterval = time.Minute
++	maxCheckinInterval = 24 * time.Hour
++
++	defaultCheckinGraceFactor = 3.0
++	// checkinSlack absorbs scheduling delay on top of the factor, which matters
++	// for short intervals.
++	checkinSlack = 5 * time.Minute
++)
++
++var errAgentAsleep = errors.New("agent is sleeping until its next check-in")
++
++// ParseCheckinInterval parses the check-in header. It returns zero for agents
++// that stay connected.
++func ParseCheckinInterval(value string) time.Duration {
++	seconds, err := strconv.ParseUint(value, 10, 32)
++	if err != nil || seconds == 0 {
++		return 0
++	}
++	return min(max(time.Duration(seconds)*time.Second, minCheckinInterval), maxCheckinInterval)
++}
++
++// checkinGrace is how long after its last report a periodic system is still
++// considered healthy: interval * CHECKIN_GRACE_FACTOR + CHECKIN_GRACE_SLACK.
++func checkinGrace(interval time.Duration) time.Duration {
++	factor := defaultCheckinGraceFactor
++	if value, ok := utils.GetEnv("CHECKIN_GRACE_FACTOR"); ok {
++		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= 1 && parsed <= 100 {
++			factor = parsed
++		}
++	}
++	slack := checkinSlack
++	if value, ok := utils.GetEnv("CHECKIN_GRACE_SLACK"); ok {
++		if parsed, err := time.ParseDuration(value); err == nil && parsed >= 0 {
++			slack = parsed
++		}
++	}
++	return time.Duration(float64(interval)*factor) + slack
++}
++
++func (sys *System) isPeriodic() bool {
++	return sys.checkinInterval > 0
++}
++
++// asleep reports whether a periodic system currently has no connection.
++func (sys *System) asleep() bool {
++	return sys.isPeriodic() && (sys.WsConn == nil || !sys.WsConn.IsConnected())
++}
++
++// overdueError returns an error once a periodic system has missed its check-in.
++func (sys *System) overdueError(now time.Time) error {
++	silence := now.Sub(sys.lastCheckin)
++	if silence <= checkinGrace(sys.checkinInterval) {
++		return nil
++	}
++	return fmt.Errorf("missed check-in: nothing for %s, expected every %s", silence.Round(time.Second), sys.checkinInterval)
++}
++
++// restoreCheckin reloads a periodic system's schedule after a hub restart.
++func (sys *System) restoreCheckin() {
++	record, err := sys.getRecord(sys.manager.hub)
++	if err != nil {
++		return
++	}
++	var info struct {
++		Interval uint32 `json:"ci"`
++		Last     int64  `json:"lc"`
++	}
++	if err := record.UnmarshalJSONField("info", &info); err != nil || info.Interval == 0 || info.Last == 0 {
++		return
++	}
++	sys.checkinInterval = time.Duration(info.Interval) * time.Second
++	sys.lastCheckin = time.Unix(info.Last, 0)
++	// Resuming from paused: the grace period starts over.
++	if record.GetString("status") == pending {
++		sys.lastCheckin = time.Now()
++	}
++}
+diff --git a/internal/hub/systems/system_checkin_test.go b/internal/hub/systems/system_checkin_test.go
+new file mode 100644
+index 00000000..7b02d2e5
+--- /dev/null
++++ b/internal/hub/systems/system_checkin_test.go
+@@ -0,0 +1,55 @@
++//go:build testing
++
++package systems
++
++import (
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestParseCheckinInterval(t *testing.T) {
++	for value, want := range map[string]time.Duration{
++		"":        0,
++		"0":       0,
++		"-5":      0,
++		"junk":    0,
++		"1":       time.Minute, // clamped up
++		"900":     15 * time.Minute,
++		"9999999": 24 * time.Hour, // clamped down
++	} {
++		assert.Equal(t, want, ParseCheckinInterval(value), "value %q", value)
++	}
++}
++
++func TestCheckinOverdue(t *testing.T) {
++	now := time.Now()
++	sys := &System{checkinInterval: 15 * time.Minute, lastCheckin: now}
++	assert.True(t, sys.isPeriodic())
++	assert.True(t, sys.asleep(), "periodic without a connection is asleep")
++	// default grace: 3 x 15m + 5m = 50m
++	assert.NoError(t, sys.overdueError(now.Add(49*time.Minute)))
++	assert.ErrorContains(t, sys.overdueError(now.Add(51*time.Minute)), "missed check-in")
++
++	t.Setenv("CHECKIN_GRACE_FACTOR", "1")
++	t.Setenv("CHECKIN_GRACE_SLACK", "0s")
++	assert.Error(t, sys.overdueError(now.Add(16*time.Minute)))
++
++	// nonsense settings fall back to the defaults
++	t.Setenv("CHECKIN_GRACE_FACTOR", "0")
++	t.Setenv("CHECKIN_GRACE_SLACK", "-1h")
++	assert.NoError(t, sys.overdueError(now.Add(49*time.Minute)))
++}
++
++func TestPeriodicSystemNeverFallsBackToSSH(t *testing.T) {
++	sys := &System{checkinInterval: time.Minute}
++	_, err := sys.getSSHTransport()
++	assert.ErrorIs(t, err, errAgentAsleep)
++}
++
++func TestAlwaysOnSystemIsNotAsleep(t *testing.T) {
++	sys := &System{}
++	assert.False(t, sys.isPeriodic())
++	assert.False(t, sys.asleep())
++}
+diff --git a/internal/hub/systems/system_manager.go b/internal/hub/systems/system_manager.go
+index 8a4ba229..11610167 100644
+--- a/internal/hub/systems/system_manager.go
++++ b/internal/hub/systems/system_manager.go
+@@ -193,7 +193,8 @@ func (sm *SystemManager) onRecordUpdate(e *core.RecordEvent) error {
+ 	if e.Record.GetString("status") == paused {
+ 		var prevInfo system.Info
+ 		e.Record.UnmarshalJSONField("info", &prevInfo)
+-		e.Record.Set("info", system.Info{AgentVersion: prevInfo.AgentVersion})
++		// keep the check-in schedule so resuming doesn't treat a sleeping agent as unreachable
++		e.Record.Set("info", system.Info{AgentVersion: prevInfo.AgentVersion, CheckinInterval: prevInfo.CheckinInterval, LastCheckin: prevInfo.LastCheckin})
+ 	}
+ 	return e.Next()
+ }
+@@ -354,6 +355,9 @@ func (sm *SystemManager) AddWebSocketSystem(systemId string, agentVersion semver
+ 
+ 	system := sm.NewSystem(systemId)
+ 	system.WsConn = wsConn
++	system.checkinInterval = wsConn.CheckinInterval
++	// The grace period starts at connect, in case the first report fails.
++	system.lastCheckin = time.Now()
+ 	system.setAgentVersion(agentVersion)
+ 	system.monitorsNeedSync.Store(true)
+ 
+diff --git a/internal/hub/ws/ws.go b/internal/hub/ws/ws.go
+index c040c819..328c7050 100644
+--- a/internal/hub/ws/ws.go
++++ b/internal/hub/ws/ws.go
+@@ -37,6 +37,8 @@ type WsConn struct {
+ 	DownChan       chan struct{}
+ 	agentVersion   semver.Version
+ 	lastMessage    atomic.Int64 // unix nanoseconds of the last message from the agent
++	// CheckinInterval is set for agents that only connect periodically.
++	CheckinInterval time.Duration
+ }
+ 
+ // FingerprintRecord is fingerprints collection record data in the hub
+diff --git a/internal/records/records.go b/internal/records/records.go
+index f2b36fb6..3a34ce7b 100644
+--- a/internal/records/records.go
++++ b/internal/records/records.go
+@@ -101,10 +101,14 @@ func (rm *RecordManager) CreateLongerRecords() {
+ 		if err != nil {
+ 			return err
+ 		}
+-		var systems RecordIds
++		var systems []struct {
++			Id string `db:"id"`
++			// non-zero for systems that only report periodically
++			Checkin int `db:"checkin"`
++		}
+ 		db := txApp.DB()
+ 
+-		if err := db.NewQuery("SELECT id FROM systems WHERE status='up'").All(&systems); err != nil {
++		if err := db.NewQuery("SELECT id, COALESCE(json_extract(info, '$.ci'), 0) AS checkin FROM systems WHERE status='up'").All(&systems); err != nil {
+ 			return err
+ 		}
+ 
+@@ -159,7 +163,12 @@ func (rm *RecordManager) CreateLongerRecords() {
+ 					}
+ 
+ 					// continue if not enough shorter records
+-					if len(recordIds) < recordData.minShorterRecords {
++					minRecords := recordData.minShorterRecords
++					if system.Checkin > 0 {
++						// periodic systems report sparsely, so average whatever exists
++						minRecords = 1
++					}
++					if len(recordIds) < minRecords {
+ 						continue
+ 					}
+ 					// average the shorter records and create longer record
+diff --git a/internal/records/records_checkin_test.go b/internal/records/records_checkin_test.go
+new file mode 100644
+index 00000000..2b2debc9
+--- /dev/null
++++ b/internal/records/records_checkin_test.go
+@@ -0,0 +1,53 @@
++//go:build testing
++
++package records_test
++
++import (
++	"testing"
++
++	"github.com/henrygd/beszel/internal/entities/system"
++	"github.com/henrygd/beszel/internal/records"
++	"github.com/henrygd/beszel/internal/tests"
++
++	"ganigeorgiev.com/pocketbase/dbx"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// A sleeping phone produces one 1m sample per check-in, far fewer than the
++// rollup normally requires. Long range charts must still get data.
++func TestSparsePeriodicSamplesAreRolledUp(t *testing.T) {
++	for name, tc := range map[string]struct {
++		info map[string]any
++		want int64
++	}{
++		"periodic":  {info: map[string]any{"ci": 900}, want: 1},
++		"always on": {info: map[string]any{}, want: 0},
++	} {
++		t.Run(name, func(t *testing.T) {
++			hub, err := tests.NewTestHub(t.TempDir())
++			require.NoError(t, err)
++			defer hub.Cleanup()
++			user, err := tests.CreateUser(hub, "checkin@example.com", "testtesttest")
++			require.NoError(t, err)
++			sys, err := tests.CreateRecord(hub, "systems", map[string]any{
++				"name": "phone", "host": "localhost", "port": "45876", "status": "up", "users": []string{user.Id},
++			})
++			require.NoError(t, err)
++			// the create hook resets info and status, so set them afterwards
++			sys.Set("status", "up")
++			sys.Set("info", tc.info)
++			require.NoError(t, hub.SaveNoValidate(sys))
++			_, err = tests.CreateRecord(hub, "system_stats", map[string]any{
++				"system": sys.Id, "type": "1m", "stats": system.Stats{Cpu: 42},
++			})
++			require.NoError(t, err)
++
++			records.NewRecordManager(hub).CreateLongerRecords()
++
++			count, err := hub.CountRecords("system_stats", dbx.NewExp("system={:s} AND type='10m'", dbx.Params{"s": sys.Id}))
++			require.NoError(t, err)
++			assert.Equal(t, tc.want, count)
++		})
++	}
++}
+diff --git a/internal/site/index.html b/internal/site/index.html
+index 5e67a095..9256f04d 100644
+--- a/internal/site/index.html
++++ b/internal/site/index.html
+@@ -7,7 +7,7 @@
+ 		<link rel="apple-touch-icon" href="./static/icon.png" />
+ 		<meta name="viewport" content="width=device-width, initial-scale=1.0,maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+ 		<meta name="robots" content="noindex, nofollow" />
+-		<title>Beszel</title>
++		<title>Beszel Droid</title>
+ 		<style>
+ 			.dark { background: hsl(220 5.5% 9%); color-scheme: dark; }
+ 		</style>
+diff --git a/internal/site/src/components/login/login.tsx b/internal/site/src/components/login/login.tsx
+index 0218a102..e16dc088 100644
+--- a/internal/site/src/components/login/login.tsx
++++ b/internal/site/src/components/login/login.tsx
+@@ -23,7 +23,7 @@ export default function () {
+ 		const controller = new AbortController()
+ 		const autoLogin = !!globalThis.BESZEL.AUTO_LOGIN
+ 		// keep the title neutral while automatic authentication may still succeed
+-		document.title = autoLogin ? "Beszel" : `${t`Login`} / Beszel`
++		document.title = autoLogin ? "Beszel Droid" : `${t`Login`} / Beszel Droid`
+ 		loadLogin(
+ 			pb,
+ 			{
+@@ -40,7 +40,7 @@ export default function () {
+ 					$authenticated.set(true)
+ 					return
+ 				}
+-				document.title = `${t`Login`} / Beszel`
++				document.title = `${t`Login`} / Beszel Droid`
+ 				setLogin(result)
+ 			})
+ 			.catch((error) => {
+diff --git a/internal/site/src/components/routes/containers.tsx b/internal/site/src/components/routes/containers.tsx
+index da0144d7..6e124917 100644
+--- a/internal/site/src/components/routes/containers.tsx
++++ b/internal/site/src/components/routes/containers.tsx
+@@ -7,7 +7,7 @@ export default memo(() => {
+ 	const { t } = useLingui()
+ 
+ 	useEffect(() => {
+-		document.title = `${t`All Containers`} / Beszel`
++		document.title = `${t`All Containers`} / Beszel Droid`
+ 	}, [t])
+ 
+ 	return useMemo(
+diff --git a/internal/site/src/components/routes/home.tsx b/internal/site/src/components/routes/home.tsx
+index d21a1e0d..1d16a703 100644
+--- a/internal/site/src/components/routes/home.tsx
++++ b/internal/site/src/components/routes/home.tsx
+@@ -7,7 +7,7 @@ export default memo(() => {
+ 	const { t } = useLingui()
+ 
+ 	useEffect(() => {
+-		document.title = `${t`All Systems`} / Beszel`
++		document.title = `${t`All Systems`} / Beszel Droid`
+ 	}, [t])
+ 
+ 	return useMemo(
+diff --git a/internal/site/src/components/routes/monitors.tsx b/internal/site/src/components/routes/monitors.tsx
+index e7fba73d..ae1c960a 100644
+--- a/internal/site/src/components/routes/monitors.tsx
++++ b/internal/site/src/components/routes/monitors.tsx
+@@ -17,7 +17,7 @@ export default memo(() => {
+ 	})
+ 
+ 	useEffect(() => {
+-		document.title = `${t`Network Monitors`} / Beszel`
++		document.title = `${t`Network Monitors`} / Beszel Droid`
+ 	}, [t])
+ 
+ 	return (
+diff --git a/internal/site/src/components/routes/settings/layout.tsx b/internal/site/src/components/routes/settings/layout.tsx
+index 11bb89a6..472de4cf 100644
+--- a/internal/site/src/components/routes/settings/layout.tsx
++++ b/internal/site/src/components/routes/settings/layout.tsx
+@@ -99,7 +99,7 @@ export default function SettingsLayout() {
+ 
+ 	// biome-ignore lint/correctness/useExhaustiveDependencies: no dependencies
+ 	useEffect(() => {
+-		document.title = `${t`Settings`} / Beszel`
++		document.title = `${t`Settings`} / Beszel Droid`
+ 		// @ts-expect-error redirect to account page if no page is specified
+ 		if (!page?.params?.name) {
+ 			redirectPage($router, "settings", { name: "general" })
+diff --git a/internal/site/src/components/routes/smart.tsx b/internal/site/src/components/routes/smart.tsx
+index e794fe08..5d76fd82 100644
+--- a/internal/site/src/components/routes/smart.tsx
++++ b/internal/site/src/components/routes/smart.tsx
+@@ -4,7 +4,7 @@ import { FooterRepoLink } from "@/components/footer-repo-link"
+ 
+ export default function Smart() {
+ 	useEffect(() => {
+-		document.title = `S.M.A.R.T. / Beszel`
++		document.title = `S.M.A.R.T. / Beszel Droid`
+ 	}, [])
+ 
+ 	return (
+diff --git a/internal/site/src/components/routes/system/info-bar.tsx b/internal/site/src/components/routes/system/info-bar.tsx
+index 2db3a141..25b5a306 100644
+--- a/internal/site/src/components/routes/system/info-bar.tsx
++++ b/internal/site/src/components/routes/system/info-bar.tsx
+@@ -28,7 +28,7 @@ import { FreeBsdIcon, TuxIcon, WebSocketIcon, WindowsIcon } from "@/components/u
+ import { Separator } from "@/components/ui/separator"
+ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+ import { ConnectionType, connectionTypeLabels, Os, SystemStatus } from "@/lib/enums"
+-import { cn, formatBytes, getHostDisplayValue, secondsToUptimeString, toFixedFloat } from "@/lib/utils"
++import { cn, formatBytes, getHostDisplayValue, secondsToUptimeString, toFixedFloat, checkinSummary, isPeriodicUp } from "@/lib/utils"
+ import type { ChartData, SystemDetailsRecord, SystemRecord } from "@/types"
+ 
+ export default function InfoBar({
+@@ -132,6 +132,9 @@ export default function InfoBar({
+ 	let translatedStatus: string = system.status
+ 	if (system.status === SystemStatus.Up) {
+ 		translatedStatus = t({ message: "Up", comment: "Context: System is up" })
++		if (isPeriodicUp(system)) {
++			translatedStatus = t({ message: "Sleeping", comment: "Context: Periodic system between check-ins" })
++		}
+ 	} else if (system.status === SystemStatus.Down) {
+ 		translatedStatus = t({ message: "Down", comment: "Context: System is down" })
+ 	}
+@@ -146,7 +149,7 @@ export default function InfoBar({
+ 							<TooltipTrigger asChild>
+ 								<div className="capitalize flex gap-2 items-center">
+ 									<span className={cn("relative flex h-3 w-3")}>
+-										{system.status === SystemStatus.Up && (
++										{system.status === SystemStatus.Up && !isPeriodicUp(system) && (
+ 											<span
+ 												className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"
+ 												style={{ animationDuration: "1.5s" }}
+@@ -154,7 +157,8 @@ export default function InfoBar({
+ 										)}
+ 										<span
+ 											className={cn("relative inline-flex rounded-full h-3 w-3", {
+-												"bg-green-500": system.status === SystemStatus.Up,
++												"bg-green-500": system.status === SystemStatus.Up && !isPeriodicUp(system),
++												"bg-sky-500": isPeriodicUp(system),
+ 												"bg-red-500": system.status === SystemStatus.Down,
+ 												"bg-primary/40": system.status === SystemStatus.Paused,
+ 												"bg-yellow-500": system.status === SystemStatus.Pending,
+@@ -166,6 +170,7 @@ export default function InfoBar({
+ 							</TooltipTrigger>
+ 							{!!system.info.ct && (
+ 								<TooltipContent>
++									{isPeriodicUp(system) && <div className="mb-1">{checkinSummary(system)}</div>}
+ 									<div className="flex gap-1 items-center">
+ 										{system.info.ct === ConnectionType.WebSocket ? (
+ 											<WebSocketIcon className="size-4" />
+diff --git a/internal/site/src/components/routes/system/use-system-data.ts b/internal/site/src/components/routes/system/use-system-data.ts
+index a39ee3d0..239e24df 100644
+--- a/internal/site/src/components/routes/system/use-system-data.ts
++++ b/internal/site/src/components/routes/system/use-system-data.ts
+@@ -112,7 +112,7 @@ export function useSystemData(id: string) {
+ 			const sys = newSystems[id]
+ 			if (sys) {
+ 				setSystem(sys)
+-				document.title = `${sys?.name} / Beszel`
++				document.title = `${sys?.name} / Beszel Droid`
+ 			}
+ 		})
+ 	}, [id, systems.length])
+@@ -151,7 +151,8 @@ export function useSystemData(id: string) {
+ 		if (!system.id || chartTime !== "1m") {
+ 			return
+ 		}
+-		if (system.status !== SystemStatus.Up || parseSemVer(system?.info?.v).minor < 13) {
++		// periodic agents can't stream realtime data
++		if (system.status !== SystemStatus.Up || system.info.ci || parseSemVer(system?.info?.v).minor < 13) {
+ 			$chartTime.set("1h")
+ 			return
+ 		}
+@@ -222,6 +223,8 @@ export function useSystemData(id: string) {
+ 
+ 		const systemId = system.id
+ 		const { expectedInterval } = chartTimeData[chartTime]
++		// periodic agents report sparsely: only break the line when a check-in was actually missed
++		const gapInterval = Math.max(expectedInterval, (system.info.ci ?? 0) * 2000)
+ 		const ss_cache_key = `${systemId}_${chartTime}_system_stats`
+ 		const cs_cache_key = `${systemId}_${chartTime}_container_stats`
+ 
+@@ -257,14 +260,14 @@ export function useSystemData(id: string) {
+ 			// make new system stats
+ 			let systemData = (cache.get(ss_cache_key) || []) as SystemStatsRecord[]
+ 			if (systemStats.status === "fulfilled" && systemStats.value.length) {
+-				systemData = appendData(systemData, systemStats.value, expectedInterval, 100)
++				systemData = appendData(systemData, systemStats.value, gapInterval, 100)
+ 				cache.set(ss_cache_key, systemData)
+ 			}
+ 			setSystemStats(systemData)
+ 			// make new container stats
+ 			let containerData = (cache.get(cs_cache_key) || []) as ChartData["containerData"]
+ 			if (containerStats.status === "fulfilled" && containerStats.value.length) {
+-				containerData = appendData(containerData, makeContainerData(containerStats.value), expectedInterval, 100)
++				containerData = appendData(containerData, makeContainerData(containerStats.value), gapInterval, 100)
+ 				cache.set(cs_cache_key, containerData)
+ 			}
+ 			setContainerData(containerData)
+diff --git a/internal/site/src/components/systems-table/systems-table-columns.tsx b/internal/site/src/components/systems-table/systems-table-columns.tsx
+index b78430df..5d37979b 100644
+--- a/internal/site/src/components/systems-table/systems-table-columns.tsx
++++ b/internal/site/src/components/systems-table/systems-table-columns.tsx
+@@ -20,7 +20,9 @@ import {
+ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
+ import { BatteryState, ConnectionType, connectionTypeLabels, MeterState, SystemStatus } from "@/lib/enums"
+ import { $userSettings } from "@/lib/stores"
+-import { cn, decimalString, formatBytes, formatTemperature, parseSemVer, secondsToUptimeString } from "@/lib/utils"
++import {
++	checkinSummary,
++	isPeriodicUp, cn, decimalString, formatBytes, formatTemperature, parseSemVer, secondsToUptimeString } from "@/lib/utils"
+ import { batteryStateTranslations } from "@/lib/i18n"
+ import { connectedWiFi, strongestWiFi, strongestWiFiSignal, wifiSignalState } from "@/lib/wifi"
+ import type { SystemRecord, WiFi } from "@/types"
+@@ -681,9 +683,11 @@ function WiFiSignal({ wifi, className }: { wifi: WiFi; className?: ClassValue })
+ }
+ 
+ export function IndicatorDot({ system, className }: { system: SystemRecord; className?: ClassValue }) {
+-	className ||= STATUS_COLORS[system.status as keyof typeof STATUS_COLORS] || ""
++	const sleeping = isPeriodicUp(system)
++	className ||= sleeping ? "bg-sky-500" : STATUS_COLORS[system.status as keyof typeof STATUS_COLORS] || ""
+ 	return (
+ 		<span
++			title={sleeping ? checkinSummary(system) : undefined}
+ 			className={cn("shrink-0 size-2 rounded-full", className)}
+ 			// style={{ marginBottom: "-1px" }}
+ 		/>
+diff --git a/internal/site/src/lib/utils.ts b/internal/site/src/lib/utils.ts
+index 00f8e878..97d6aa35 100644
+--- a/internal/site/src/lib/utils.ts
++++ b/internal/site/src/lib/utils.ts
+@@ -526,3 +526,18 @@ export function secondsToUptimeString(seconds: number): string {
+ 		return secondsToString(seconds, "day")
+ 	}
+ }
++
++/** Periodic agents (phones) report on a schedule and disconnect in between. While on schedule they're "up". */
++export function isPeriodicUp(system: SystemRecord) {
++	return system.status === "up" && !!system.info.ci
++}
++
++/** e.g. "Checks in every 15 minutes, last 3 minutes ago" */
++export function checkinSummary({ info }: SystemRecord) {
++	const every = secondsToString(Math.round((info.ci ?? 0) / 60), "minute")
++	if (!info.lc) {
++		return t`Checks in every ${every}`
++	}
++	const ago = secondsToString(Math.max(0, Math.round((Date.now() / 1000 - info.lc) / 60)), "minute")
++	return t`Checks in every ${every}, last ${ago} ago`
++}
+diff --git a/internal/site/src/types.d.ts b/internal/site/src/types.d.ts
+index 9acc1a6e..871a0b4c 100644
+--- a/internal/site/src/types.d.ts
++++ b/internal/site/src/types.d.ts
+@@ -40,6 +40,10 @@ export interface WiFi {
+ }
+ 
+ export interface SystemInfo {
++	/** check-in interval in seconds, only for agents that connect periodically */
++	ci?: number
++	/** last check-in (unix seconds), only for agents that connect periodically */
++	lc?: number
+ 	/** connected Wi-Fi interfaces */
+ 	wf?: Record<string, WiFi>
+ 	/** hostname */
+-- 
+2.43.0
+

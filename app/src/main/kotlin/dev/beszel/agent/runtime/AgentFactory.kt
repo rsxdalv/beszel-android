@@ -28,6 +28,10 @@ class NamedStatsProvider(private val delegate: StatsProvider, private val nameOv
 /** Builds core objects from [AgentSettings]. The only place where settings meet [AgentConfig]. */
 class AgentFactory(private val graph: AppGraph) {
 
+    private companion object {
+        const val CHECKIN_HEADER = "X-Beszel-Checkin"
+    }
+
     /** `filesDir/beszel`: keeps the fingerprint (and the experimental SSH host key). Survives app updates. */
     fun dataDir(): File = File(graph.app.filesDir, "beszel").also { it.mkdirs() }
 
@@ -39,13 +43,23 @@ class AgentFactory(private val graph: AppGraph) {
             hubUrl = s.hubUrl.trim(),
             token = s.token.trim(),
             hubPublicKeys = s.hubPublicKey.trim(),
-            hubHeaders = AgentConfig.parseHubHeaders(s.hubHeaders),
+            hubHeaders = hubHeaders(s),
             dataDir = dataDir(),
             systemName = s.deviceName.trim().ifEmpty { null },
             fingerprintSeed = graph.settings.fingerprintSeed(),
             experimentalSshServer = if (s.mode == RunMode.ALWAYS_ON && s.sshEnabled) SshServerConfig(port = s.sshPort) else null,
             logger = AndroidAgentLogger(redactor),
         )
+    }
+
+    /**
+     * The user's extra headers, plus (SLEEPY only) how often this phone checks in. A "Beszel Droid" hub uses that to
+     * show the phone as sleeping instead of down between windows; a stock Beszel hub ignores unknown headers.
+     */
+    private fun hubHeaders(s: AgentSettings): List<Pair<String, String>> {
+        val own = AgentConfig.parseHubHeaders(s.hubHeaders)
+        if (s.mode != RunMode.SLEEPY || own.any { it.first.equals(CHECKIN_HEADER, ignoreCase = true) }) return own
+        return own + (CHECKIN_HEADER to (s.sleepyIntervalMin * 60).toString())
     }
 
     fun provider(s: AgentSettings): StatsProvider = NamedStatsProvider(graph.statsProvider(), s.deviceName.trim())
